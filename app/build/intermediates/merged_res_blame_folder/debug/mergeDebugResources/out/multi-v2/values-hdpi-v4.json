@@ -1,0 +1,20 @@
+{
+    "logs": [
+        {
+            "outputFile": "com.starfieldwallpaper.app-mergeDebugResources-28:/values-hdpi-v4/values-hdpi-v4.xml",
+            "map": [
+                {
+                    "source": "C:\\Users\\Wolfheart_Desktop\\.gradle\\caches\\9.4.1\\transforms\\87c5509f268c0e04a7661e79984033da\\transformed\\appcompat-1.6.1\\res\\values-hdpi-v4\\values-hdpi-v4.xml",
+                    "from": {
+                        "startLines": "2",
+                        "startColumns": "4",
+                        "startOffsets": "55",
+                        "endLines": "6",
+                        "endColumns": "13",
+                        "endOffsets": "327"
+                    }
+                }
+            ]
+        }
+    ]
+}

@@ -1,0 +1,173 @@
+1<?xml version="1.0" encoding="utf-8"?>
+2<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+3    package="com.starfieldwallpaper.app"
+4    android:versionCode="1"
+5    android:versionName="1.0" >
+6
+7    <uses-sdk
+7-->INJECTED
+8        android:minSdkVersion="24"
+8-->INJECTED
+9        android:targetSdkVersion="34" />
+9-->INJECTED
+10
+11    <uses-feature
+11-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:4:5-6:35
+12        android:glEsVersion="0x00030000"
+12-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:5:9-41
+13        android:required="true" />
+13-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:6:9-32
+14
+15    <permission
+15-->[androidx.core:core:1.9.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\a4d20b441c61bda6a507aaca553ef382\transformed\core-1.9.0\AndroidManifest.xml:22:5-24:47
+16        android:name="com.starfieldwallpaper.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+16-->[androidx.core:core:1.9.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\a4d20b441c61bda6a507aaca553ef382\transformed\core-1.9.0\AndroidManifest.xml:23:9-81
+17        android:protectionLevel="signature" />
+17-->[androidx.core:core:1.9.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\a4d20b441c61bda6a507aaca553ef382\transformed\core-1.9.0\AndroidManifest.xml:24:9-44
+18
+19    <uses-permission android:name="com.starfieldwallpaper.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+19-->[androidx.core:core:1.9.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\a4d20b441c61bda6a507aaca553ef382\transformed\core-1.9.0\AndroidManifest.xml:26:5-97
+19-->[androidx.core:core:1.9.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\a4d20b441c61bda6a507aaca553ef382\transformed\core-1.9.0\AndroidManifest.xml:26:22-94
+20
+21    <application
+21-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:8:5-44:19
+22        android:allowBackup="true"
+22-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:9:9-35
+23        android:appComponentFactory="androidx.core.app.CoreComponentFactory"
+23-->[androidx.core:core:1.9.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\a4d20b441c61bda6a507aaca553ef382\transformed\core-1.9.0\AndroidManifest.xml:28:18-86
+24        android:debuggable="true"
+25        android:extractNativeLibs="false"
+25-->INJECTED
+26        android:icon="@drawable/ic_launcher"
+26-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:10:9-45
+27        android:label="@string/app_name"
+27-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:11:9-41
+28        android:supportsRtl="true"
+28-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:12:9-35
+29        android:theme="@style/Theme.StarfieldWallpaper" >
+29-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:13:9-56
+30        <activity
+30-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:15:9-24:20
+31            android:name="com.starfieldwallpaper.app.MainActivity"
+31-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:16:13-41
+32            android:exported="true"
+32-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:17:13-36
+33            android:label="@string/app_name"
+33-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:18:13-45
+34            android:theme="@style/Theme.StarfieldWallpaper" >
+34-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:19:13-60
+35            <intent-filter>
+35-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:20:13-23:29
+36                <action android:name="android.intent.action.MAIN" />
+36-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:21:17-69
+36-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:21:25-66
+37
+38                <category android:name="android.intent.category.LAUNCHER" />
+38-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:22:17-77
+38-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:22:27-74
+39            </intent-filter>
+40        </activity>
+41        <activity
+41-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:26:9-30:63
+42            android:name="com.starfieldwallpaper.app.WallpaperSettingsActivity"
+42-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:27:13-54
+43            android:exported="true"
+43-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:28:13-36
+44            android:label="@string/settings_title"
+44-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:29:13-51
+45            android:theme="@style/Theme.StarfieldWallpaper" />
+45-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:30:13-60
+46
+47        <service
+47-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:32:9-43:19
+48            android:name="com.starfieldwallpaper.app.StarfieldWallpaperService"
+48-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:33:13-54
+49            android:exported="true"
+49-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:34:13-36
+50            android:label="@string/wallpaper_label"
+50-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:35:13-52
+51            android:permission="android.permission.BIND_WALLPAPER" >
+51-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:36:13-67
+52            <intent-filter>
+52-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:37:13-39:29
+53                <action android:name="android.service.wallpaper.WallpaperService" />
+53-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:38:17-85
+53-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:38:25-82
+54            </intent-filter>
+55
+56            <meta-data
+56-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:40:13-42:63
+57                android:name="android.service.wallpaper"
+57-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:41:17-57
+58                android:resource="@xml/starfield_wallpaper" />
+58-->E:\Starfield-NextGen\app\src\main\AndroidManifest.xml:42:17-60
+59        </service>
+60
+61        <provider
+61-->[androidx.emoji2:emoji2:1.2.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\9b2f32e430228ecea209a91a31c8178a\transformed\emoji2-1.2.0\AndroidManifest.xml:24:9-32:20
+62            android:name="androidx.startup.InitializationProvider"
+62-->[androidx.emoji2:emoji2:1.2.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\9b2f32e430228ecea209a91a31c8178a\transformed\emoji2-1.2.0\AndroidManifest.xml:25:13-67
+63            android:authorities="com.starfieldwallpaper.app.androidx-startup"
+63-->[androidx.emoji2:emoji2:1.2.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\9b2f32e430228ecea209a91a31c8178a\transformed\emoji2-1.2.0\AndroidManifest.xml:26:13-68
+64            android:exported="false" >
+64-->[androidx.emoji2:emoji2:1.2.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\9b2f32e430228ecea209a91a31c8178a\transformed\emoji2-1.2.0\AndroidManifest.xml:27:13-37
+65            <meta-data
+65-->[androidx.emoji2:emoji2:1.2.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\9b2f32e430228ecea209a91a31c8178a\transformed\emoji2-1.2.0\AndroidManifest.xml:29:13-31:52
+66                android:name="androidx.emoji2.text.EmojiCompatInitializer"
+66-->[androidx.emoji2:emoji2:1.2.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\9b2f32e430228ecea209a91a31c8178a\transformed\emoji2-1.2.0\AndroidManifest.xml:30:17-75
+67                android:value="androidx.startup" />
+67-->[androidx.emoji2:emoji2:1.2.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\9b2f32e430228ecea209a91a31c8178a\transformed\emoji2-1.2.0\AndroidManifest.xml:31:17-49
+68            <meta-data
+68-->[androidx.lifecycle:lifecycle-process:2.6.1] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\cd710a4ab3622a546e4921baa6abe469\transformed\lifecycle-process-2.6.1\AndroidManifest.xml:29:13-31:52
+69                android:name="androidx.lifecycle.ProcessLifecycleInitializer"
+69-->[androidx.lifecycle:lifecycle-process:2.6.1] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\cd710a4ab3622a546e4921baa6abe469\transformed\lifecycle-process-2.6.1\AndroidManifest.xml:30:17-78
+70                android:value="androidx.startup" />
+70-->[androidx.lifecycle:lifecycle-process:2.6.1] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\cd710a4ab3622a546e4921baa6abe469\transformed\lifecycle-process-2.6.1\AndroidManifest.xml:31:17-49
+71            <meta-data
+71-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\8bdfc786d164ba468495e1c7e0ae3165\transformed\profileinstaller-1.3.0\AndroidManifest.xml:29:13-31:52
+72                android:name="androidx.profileinstaller.ProfileInstallerInitializer"
+72-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\8bdfc786d164ba468495e1c7e0ae3165\transformed\profileinstaller-1.3.0\AndroidManifest.xml:30:17-85
+73                android:value="androidx.startup" />
+73-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\8bdfc786d164ba468495e1c7e0ae3165\transformed\profileinstaller-1.3.0\AndroidManifest.xml:31:17-49
+74        </provider>
+75
+76        <receiver
+76-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\8bdfc786d164ba468495e1c7e0ae3165\transformed\profileinstaller-1.3.0\AndroidManifest.xml:34:9-52:20
+77            android:name="androidx.profileinstaller.ProfileInstallReceiver"
+77-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\8bdfc786d164ba468495e1c7e0ae3165\transformed\profileinstaller-1.3.0\AndroidManifest.xml:35:13-76
+78            android:directBootAware="false"
+78-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\8bdfc786d164ba468495e1c7e0ae3165\transformed\profileinstaller-1.3.0\AndroidManifest.xml:36:13-44
+79            android:enabled="true"
+79-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\8bdfc786d164ba468495e1c7e0ae3165\transformed\profileinstaller-1.3.0\AndroidManifest.xml:37:13-35
+80            android:exported="true"
+80-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\8bdfc786d164ba468495e1c7e0ae3165\transformed\profileinstaller-1.3.0\AndroidManifest.xml:38:13-36
+81            android:permission="android.permission.DUMP" >
+81-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\8bdfc786d164ba468495e1c7e0ae3165\transformed\profileinstaller-1.3.0\AndroidManifest.xml:39:13-57
+82            <intent-filter>
+82-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\8bdfc786d164ba468495e1c7e0ae3165\transformed\profileinstaller-1.3.0\AndroidManifest.xml:40:13-42:29
+83                <action android:name="androidx.profileinstaller.action.INSTALL_PROFILE" />
+83-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\8bdfc786d164ba468495e1c7e0ae3165\transformed\profileinstaller-1.3.0\AndroidManifest.xml:41:17-91
+83-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\8bdfc786d164ba468495e1c7e0ae3165\transformed\profileinstaller-1.3.0\AndroidManifest.xml:41:25-88
+84            </intent-filter>
+85            <intent-filter>
+85-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\8bdfc786d164ba468495e1c7e0ae3165\transformed\profileinstaller-1.3.0\AndroidManifest.xml:43:13-45:29
+86                <action android:name="androidx.profileinstaller.action.SKIP_FILE" />
+86-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\8bdfc786d164ba468495e1c7e0ae3165\transformed\profileinstaller-1.3.0\AndroidManifest.xml:44:17-85
+86-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\8bdfc786d164ba468495e1c7e0ae3165\transformed\profileinstaller-1.3.0\AndroidManifest.xml:44:25-82
+87            </intent-filter>
+88            <intent-filter>
+88-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\8bdfc786d164ba468495e1c7e0ae3165\transformed\profileinstaller-1.3.0\AndroidManifest.xml:46:13-48:29
+89                <action android:name="androidx.profileinstaller.action.SAVE_PROFILE" />
+89-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\8bdfc786d164ba468495e1c7e0ae3165\transformed\profileinstaller-1.3.0\AndroidManifest.xml:47:17-88
+89-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\8bdfc786d164ba468495e1c7e0ae3165\transformed\profileinstaller-1.3.0\AndroidManifest.xml:47:25-85
+90            </intent-filter>
+91            <intent-filter>
+91-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\8bdfc786d164ba468495e1c7e0ae3165\transformed\profileinstaller-1.3.0\AndroidManifest.xml:49:13-51:29
+92                <action android:name="androidx.profileinstaller.action.BENCHMARK_OPERATION" />
+92-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\8bdfc786d164ba468495e1c7e0ae3165\transformed\profileinstaller-1.3.0\AndroidManifest.xml:50:17-95
+92-->[androidx.profileinstaller:profileinstaller:1.3.0] C:\Users\Wolfheart_Desktop\.gradle\caches\9.4.1\transforms\8bdfc786d164ba468495e1c7e0ae3165\transformed\profileinstaller-1.3.0\AndroidManifest.xml:50:25-92
+93            </intent-filter>
+94        </receiver>
+95    </application>
+96
+97</manifest>

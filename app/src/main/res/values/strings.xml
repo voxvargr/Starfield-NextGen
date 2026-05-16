@@ -1,7 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">3D Starfield Wallpaper</string>
-    <string name="wallpaper_description">A beautiful 3D starfield with galaxies</string>
-    <string name="set_wallpaper">Set as Wallpaper</string>
-    <string name="wallpaper_title">3D Starfield Wallpaper</string>
-    <string name="wallpaper_description_long">Experience a beautiful 3D starfield with galaxies on your home screen</string>
+    <string name="app_name">Starfield Wallpaper</string>
+    <string name="wallpaper_label">Starfield Warp</string>
+    <string name="wallpaper_description">Warp-speed starfield with orbital planet blobs when stars fly past.</string>
+    <string name="settings_title">Starfield settings</string>
+    <string name="pref_fps_cap">Cap frame rate</string>
+    <string name="pref_reduced_motion">Reduced motion (fewer stars)</string>
+    <string name="pref_pause_power_save">Pause when battery saver is on</string>
 </resources>
