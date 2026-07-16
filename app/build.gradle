@@ -1,15 +1,11 @@
 plugins {
     id 'com.android.application'
-    // AGP 9+: Kotlin is built into the Android plugin — do not apply org.jetbrains.kotlin.android
+    // AGP 9+: Kotlin is built into the Android plugin.
 }
 
 android {
     namespace 'com.starfieldwallpaper.app'
     compileSdk 34
-
-    buildFeatures {
-        viewBinding true
-    }
 
     defaultConfig {
         applicationId "com.starfieldwallpaper.app"
@@ -27,14 +23,9 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
     }
-
-    // JVM target for Kotlin follows compileOptions.targetCompatibility with built-in Kotlin (AGP 9+).
-    // If you need explicit Kotlin compiler flags, use:
-    // kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_1_8) } }
-
 }
 
 dependencies {

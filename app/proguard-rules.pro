@@ -1,2 +1,2 @@
 # Keep WallpaperService
--keep class com.starfieldwallpaper.app.** { *; }
+-keep class com.sundek.starfieldnextgen.** { *; }

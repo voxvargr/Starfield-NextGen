@@ -1,6 +1,12 @@
 package com.sundek.starfieldnextgen.wallpaper
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.os.Build
+import android.os.PowerManager
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
@@ -22,10 +28,18 @@ class StarfieldWallpaperService : WallpaperService() {
         private var visible = false
         private var lastWidth = 1
         private var lastHeight = 1
+        private var receiverRegistered = false
+
+        private val powerReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                renderThread?.setPowerSave(isPowerSaveMode())
+            }
+        }
 
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
             prefs.registerOnSharedPreferenceChangeListener(this)
+            registerPowerReceiver()
         }
 
         override fun onSurfaceCreated(holder: SurfaceHolder) {
@@ -59,6 +73,7 @@ class StarfieldWallpaperService : WallpaperService() {
         override fun onDestroy() {
             stopRenderThread()
             prefs.unregisterOnSharedPreferenceChangeListener(this)
+            unregisterPowerReceiver()
             super.onDestroy()
         }
 
@@ -75,6 +90,7 @@ class StarfieldWallpaperService : WallpaperService() {
             ).also {
                 it.setSize(lastWidth, lastHeight)
                 it.setPaused(!visible)
+                it.setPowerSave(isPowerSaveMode())
                 it.start()
             }
         }
@@ -89,6 +105,32 @@ class StarfieldWallpaperService : WallpaperService() {
                 Thread.currentThread().interrupt()
             }
         }
+
+        private fun registerPowerReceiver() {
+            val filter = IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(powerReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(powerReceiver, filter)
+            }
+            receiverRegistered = true
+        }
+
+        private fun unregisterPowerReceiver() {
+            if (!receiverRegistered) return
+            try {
+                unregisterReceiver(powerReceiver)
+            } catch (_: IllegalArgumentException) {
+                // Already unregistered by the framework during teardown.
+            }
+            receiverRegistered = false
+        }
+
+        private fun isPowerSaveMode(): Boolean {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+            return powerManager.isPowerSaveMode
+        }
     }
 
     private class GlWallpaperThread(
@@ -98,10 +140,12 @@ class StarfieldWallpaperService : WallpaperService() {
     ) : Thread("StarfieldNextGen-OpenGL") {
         private companion object {
             const val TAG = "GlWallpaperThread"
+            const val IDLE_RELEASE_NS = 1_500_000_000L
         }
 
         @Volatile private var running = true
         @Volatile private var paused = true
+        @Volatile private var powerSave = false
         @Volatile private var width = 1
         @Volatile private var height = 1
         @Volatile private var settingsReloadRequested = true
@@ -123,6 +167,12 @@ class StarfieldWallpaperService : WallpaperService() {
             interrupt()
         }
 
+        fun setPowerSave(value: Boolean) {
+            powerSave = value
+            settingsReloadRequested = true
+            interrupt()
+        }
+
         fun setSize(newWidth: Int, newHeight: Int) {
             width = newWidth.coerceAtLeast(1)
             height = newHeight.coerceAtLeast(1)
@@ -137,21 +187,28 @@ class StarfieldWallpaperService : WallpaperService() {
 
         override fun run() {
             var lastFrameNs = 0L
-            var lastSettingsReloadNs = 0L
+            var idleSinceNs = 0L
             val startNs = System.nanoTime()
             try {
-                initEgl()
-                val currentRenderer = GlStarfieldRenderer(appContext)
-                renderer = currentRenderer
-                currentRenderer.init()
-                currentRenderer.resize(width, height)
-
                 while (running) {
-                    if (paused || !surface.isValid) {
-                        sleepQuietly(40L)
+                    val shouldIdle = paused ||
+                        !surface.isValid ||
+                        StarfieldPrefs.shouldPauseForPowerSave(prefs, powerSave)
+
+                    if (shouldIdle) {
+                        val nowNs = System.nanoTime()
+                        if (idleSinceNs == 0L) idleSinceNs = nowNs
                         lastFrameNs = 0L
+                        if (nowNs - idleSinceNs >= IDLE_RELEASE_NS) {
+                            releaseGlResources()
+                        }
+                        sleepQuietly(80L)
                         continue
                     }
+                    idleSinceNs = 0L
+
+                    ensureGlResources()
+                    val currentRenderer = renderer ?: continue
 
                     if (resizeRequested) {
                         resizeRequested = false
@@ -159,9 +216,8 @@ class StarfieldWallpaperService : WallpaperService() {
                     }
 
                     val beforeFrameNs = System.nanoTime()
-                    if (settingsReloadRequested || beforeFrameNs - lastSettingsReloadNs > 500_000_000L) {
+                    if (settingsReloadRequested) {
                         settingsReloadRequested = false
-                        lastSettingsReloadNs = beforeFrameNs
                         currentRenderer.reloadSettings()
                     }
 
@@ -176,22 +232,20 @@ class StarfieldWallpaperService : WallpaperService() {
                         sleepQuietly(20L)
                     }
 
-                    val frameElapsedMs = (System.nanoTime() - frameStartNs) / 1_000_000L
-                    val delayMs = (targetFrameMs() - frameElapsedMs).coerceAtLeast(0L)
-                    if (delayMs > 0L) sleepQuietly(delayMs)
+                    val frameElapsedNs = System.nanoTime() - frameStartNs
+                    val delayNs = (targetFrameNs() - frameElapsedNs).coerceAtLeast(0L)
+                    if (delayNs > 0L) sleepNanos(delayNs)
                 }
             } catch (t: Throwable) {
                 Log.e(TAG, "OpenGL wallpaper thread crashed", t)
             } finally {
-                renderer?.release()
-                renderer = null
-                releaseEgl()
+                releaseGlResources()
             }
         }
 
-        private fun targetFrameMs(): Long {
-            val fps = StarfieldPrefs.validFps(prefs.getInt(StarfieldPrefs.KEY_TARGET_FPS, StarfieldPrefs.DEFAULT_TARGET_FPS))
-            return (1000L / fps).coerceAtLeast(1L)
+        private fun targetFrameNs(): Long {
+            val fps = StarfieldPrefs.effectiveFps(prefs, powerSave).coerceAtLeast(1)
+            return (1_000_000_000L / fps).coerceAtLeast(1L)
         }
 
         private fun sleepQuietly(ms: Long) {
@@ -200,6 +254,36 @@ class StarfieldWallpaperService : WallpaperService() {
             } catch (_: InterruptedException) {
                 // Used to wake the render thread after lifecycle/settings changes.
             }
+        }
+
+        private fun sleepNanos(ns: Long) {
+            val millis = ns / 1_000_000L
+            val nanos = (ns % 1_000_000L).toInt()
+            try {
+                sleep(millis, nanos)
+            } catch (_: InterruptedException) {
+                // Used to wake the render thread after lifecycle/settings changes.
+            }
+        }
+
+        private fun ensureGlResources() {
+            if (eglDisplay == EGL14.EGL_NO_DISPLAY) {
+                initEgl()
+                resizeRequested = true
+            }
+            if (renderer == null) {
+                renderer = GlStarfieldRenderer(appContext).also {
+                    it.init()
+                    it.resize(width, height)
+                }
+                settingsReloadRequested = true
+            }
+        }
+
+        private fun releaseGlResources() {
+            renderer?.release()
+            renderer = null
+            releaseEgl()
         }
 
         private fun initEgl() {
@@ -250,6 +334,7 @@ class StarfieldWallpaperService : WallpaperService() {
         }
 
         private fun releaseEgl() {
+            if (eglDisplay == EGL14.EGL_NO_DISPLAY) return
             if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
                 EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
                 if (eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglSurface)

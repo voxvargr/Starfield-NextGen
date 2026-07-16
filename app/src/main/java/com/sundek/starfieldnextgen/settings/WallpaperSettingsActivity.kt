@@ -1,19 +1,20 @@
 package com.sundek.starfieldnextgen.settings
 
 import android.app.Activity
-import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
-import android.widget.Button
-import android.widget.CheckBox
+import android.view.View
+import android.view.ViewGroup
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
 import android.widget.ScrollView
-import android.widget.SeekBar
 import android.widget.TextView
-import com.sundek.starfieldnextgen.MainActivity
+import android.widget.Toast
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.button.MaterialButtonToggleGroup
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.slider.Slider
+import com.google.android.material.switchmaterial.SwitchMaterial
 
 class WallpaperSettingsActivity : Activity() {
     private val prefs by lazy { StarfieldPrefs.prefs(this) }
@@ -21,177 +22,62 @@ class WallpaperSettingsActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         title = "Starfield Settings"
-        StarfieldPrefs.read(this) // Applies small settings migrations before the controls are drawn.
+        StarfieldPrefs.read(this)
 
         val scroll = ScrollView(this).apply {
             setBackgroundColor(Color.rgb(5, 7, 13))
+            clipToPadding = false
+            setPadding(0, 0, 0, dp(18))
         }
-
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(42, 38, 42, 42)
+            setPadding(dp(18), dp(18), dp(18), dp(24))
         }
 
         root.addView(header("Starfield Settings"))
-        root.addView(body("This OpenGL build uses the GPU for high-density rendering, more varied star types, rare close solar-system and binary-star flybys, star clusters, soft noise-textured nebula flybys, subtle non-perfect star motion, a galactic-plane density band, interstellar dust, and optional black-hole events with light warping."))
-
-        root.addView(sectionLabel("Performance"))
-        root.addView(fpsSelector())
-
-        root.addView(sectionLabel("Space density"))
-        root.addView(intSlider(
-            label = "Star density",
-            key = StarfieldPrefs.KEY_STAR_COUNT,
-            min = StarfieldPrefs.MIN_STAR_COUNT,
-            max = StarfieldPrefs.MAX_STAR_COUNT,
-            defaultValue = StarfieldPrefs.DEFAULT_STAR_COUNT,
-            valueSuffix = " stars"
-        ))
-        root.addView(intSlider(
-            label = "Galactic plane density band",
-            key = StarfieldPrefs.KEY_GALACTIC_PLANE,
-            min = 0,
-            max = 100,
-            defaultValue = StarfieldPrefs.DEFAULT_GALACTIC_PLANE_PERCENT,
-            valueSuffix = "%"
-        ))
-        root.addView(intSlider(
-            label = "Interstellar dust amount",
-            key = StarfieldPrefs.KEY_INTERSTELLAR_DUST,
-            min = 0,
-            max = 100,
-            defaultValue = StarfieldPrefs.DEFAULT_INTERSTELLAR_DUST_PERCENT,
-            valueSuffix = "%"
-        ))
-        root.addView(intSlider(
-            label = "Star cluster amount",
-            key = StarfieldPrefs.KEY_STAR_CLUSTERS,
-            min = 0,
-            max = 100,
-            defaultValue = StarfieldPrefs.DEFAULT_STAR_CLUSTER_PERCENT,
-            valueSuffix = "%"
-        ))
-
-        root.addView(sectionLabel("Star brightness"))
-        root.addView(intSlider(
-            label = "Minimum star brightness",
-            key = StarfieldPrefs.KEY_STAR_MIN_BRIGHTNESS,
-            min = 0,
-            max = 100,
-            defaultValue = StarfieldPrefs.DEFAULT_STAR_MIN_BRIGHTNESS_PERCENT,
-            valueSuffix = "%"
-        ))
-        root.addView(intSlider(
-            label = "Maximum star brightness",
-            key = StarfieldPrefs.KEY_STAR_MAX_BRIGHTNESS,
-            min = 20,
-            max = 220,
-            defaultValue = StarfieldPrefs.DEFAULT_STAR_MAX_BRIGHTNESS_PERCENT,
-            valueSuffix = "%"
-        ))
-
-        root.addView(sectionLabel("Flight feel"))
-        root.addView(intSlider(
-            label = "Flight speed",
-            key = StarfieldPrefs.KEY_FLIGHT_SPEED,
-            min = 1,
-            max = 100,
-            defaultValue = StarfieldPrefs.DEFAULT_FLIGHT_SPEED_PERCENT,
-            valueSuffix = "%"
-        ))
-        root.addView(intSlider(
-            label = "Natural star direction drift",
-            key = StarfieldPrefs.KEY_STAR_DIRECTION_DRIFT,
-            min = 0,
-            max = 100,
-            defaultValue = StarfieldPrefs.DEFAULT_STAR_DIRECTION_DRIFT_PERCENT,
-            valueSuffix = "%"
-        ))
-
-        root.addView(sectionLabel("Solar-system flybys"))
-        root.addView(intSlider(
-            label = "Close solar-system frequency",
-            key = StarfieldPrefs.KEY_SYSTEM_CHANCE,
-            min = 0,
-            max = 35,
-            defaultValue = StarfieldPrefs.DEFAULT_SYSTEM_CHANCE_PERCENT,
-            valueSuffix = "%"
-        ))
-        root.addView(intSlider(
-            label = "Binary-star flyby chance",
-            key = StarfieldPrefs.KEY_BINARY_CHANCE,
-            min = 0,
-            max = 50,
-            defaultValue = StarfieldPrefs.DEFAULT_BINARY_CHANCE_PERCENT,
-            valueSuffix = "%"
-        ))
-        root.addView(intSlider(
-            label = "Minimum planet brightness",
-            key = StarfieldPrefs.KEY_PLANET_MIN_BRIGHTNESS,
-            min = 0,
-            max = 100,
-            defaultValue = StarfieldPrefs.DEFAULT_PLANET_MIN_BRIGHTNESS_PERCENT,
-            valueSuffix = "%"
-        ))
-        root.addView(intSlider(
-            label = "Maximum planet brightness",
-            key = StarfieldPrefs.KEY_PLANET_MAX_BRIGHTNESS,
-            min = 10,
-            max = 200,
-            defaultValue = StarfieldPrefs.DEFAULT_PLANET_MAX_BRIGHTNESS_PERCENT,
-            valueSuffix = "%"
-        ))
-
-        root.addView(sectionLabel("Rare events"))
-        root.addView(checkBox("Occasional black holes", StarfieldPrefs.KEY_BLACK_HOLES, StarfieldPrefs.DEFAULT_BLACK_HOLES))
-        root.addView(intSlider(
-            label = "Black-hole event chance",
-            key = StarfieldPrefs.KEY_BLACK_HOLE_CHANCE,
-            min = 0,
-            max = 100,
-            defaultValue = StarfieldPrefs.DEFAULT_BLACK_HOLE_CHANCE_PERCENT,
-            valueSuffix = "%"
-        ))
-
-        root.addView(sectionLabel("Nebula flybys"))
-        root.addView(checkBox("Random nebula clouds", StarfieldPrefs.KEY_NEBULAS, StarfieldPrefs.DEFAULT_NEBULAS))
-        root.addView(intSlider(
-            label = "Nebula amount",
-            key = StarfieldPrefs.KEY_NEBULA_COUNT,
-            min = 0,
-            max = 20,
-            defaultValue = StarfieldPrefs.DEFAULT_NEBULA_COUNT,
-            valueSuffix = " clouds"
-        ))
-        root.addView(intSlider(
-            label = "Nebula brightness",
-            key = StarfieldPrefs.KEY_NEBULA_BRIGHTNESS,
-            min = 1,
-            max = 100,
-            defaultValue = StarfieldPrefs.DEFAULT_NEBULA_BRIGHTNESS_PERCENT,
-            valueSuffix = "%"
-        ))
-        root.addView(intSlider(
-            label = "Nebula flyby motion",
-            key = StarfieldPrefs.KEY_NEBULA_MOTION,
-            min = 0,
-            max = 100,
-            defaultValue = StarfieldPrefs.DEFAULT_NEBULA_MOTION_PERCENT,
-            valueSuffix = "%"
-        ))
-
-        root.addView(sectionLabel("Visual details"))
-        root.addView(checkBox("Motion trails", StarfieldPrefs.KEY_TRAILS, StarfieldPrefs.DEFAULT_TRAILS))
-        root.addView(checkBox("Faint orbit guide lines", StarfieldPrefs.KEY_ORBIT_LINES, StarfieldPrefs.DEFAULT_ORBIT_LINES))
-        root.addView(checkBox("Soft star glow", StarfieldPrefs.KEY_GLOW, StarfieldPrefs.DEFAULT_GLOW))
-
-        val previewButton = Button(this).apply {
-            text = "Back to preview launcher"
-            setOnClickListener {
-                startActivity(Intent(this@WallpaperSettingsActivity, MainActivity::class.java))
-            }
-        }
-        root.addView(previewButton, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        root.addView(section("Presets") {
+            addView(presetRow())
+        })
+        root.addView(section("Performance") {
+            addView(fpsSelector())
+            addView(powerSaveSelector())
+        })
+        root.addView(section("Space Density") {
+            addView(intSlider("Star density", StarfieldPrefs.KEY_STAR_COUNT, StarfieldPrefs.MIN_STAR_COUNT, StarfieldPrefs.MAX_STAR_COUNT, StarfieldPrefs.DEFAULT_STAR_COUNT, " stars"))
+            addView(intSlider("Galactic plane band", StarfieldPrefs.KEY_GALACTIC_PLANE, 0, 100, StarfieldPrefs.DEFAULT_GALACTIC_PLANE_PERCENT, "%"))
+            addView(intSlider("Interstellar dust", StarfieldPrefs.KEY_INTERSTELLAR_DUST, 0, 100, StarfieldPrefs.DEFAULT_INTERSTELLAR_DUST_PERCENT, "%"))
+            addView(intSlider("Star clusters", StarfieldPrefs.KEY_STAR_CLUSTERS, 0, 100, StarfieldPrefs.DEFAULT_STAR_CLUSTER_PERCENT, "%"))
+        })
+        root.addView(section("Flight Feel") {
+            addView(intSlider("Flight speed", StarfieldPrefs.KEY_FLIGHT_SPEED, 1, 100, StarfieldPrefs.DEFAULT_FLIGHT_SPEED_PERCENT, "%"))
+            addView(intSlider("Direction drift", StarfieldPrefs.KEY_STAR_DIRECTION_DRIFT, 0, 100, StarfieldPrefs.DEFAULT_STAR_DIRECTION_DRIFT_PERCENT, "%"))
+        })
+        root.addView(section("Solar-System Flybys") {
+            addView(intSlider("Close system frequency", StarfieldPrefs.KEY_SYSTEM_CHANCE, 0, 35, StarfieldPrefs.DEFAULT_SYSTEM_CHANCE_PERCENT, "%"))
+            addView(intSlider("Binary-star chance", StarfieldPrefs.KEY_BINARY_CHANCE, 0, 50, StarfieldPrefs.DEFAULT_BINARY_CHANCE_PERCENT, "%"))
+            addView(intSlider("Minimum planet brightness", StarfieldPrefs.KEY_PLANET_MIN_BRIGHTNESS, 0, 100, StarfieldPrefs.DEFAULT_PLANET_MIN_BRIGHTNESS_PERCENT, "%"))
+            addView(intSlider("Maximum planet brightness", StarfieldPrefs.KEY_PLANET_MAX_BRIGHTNESS, 10, 200, StarfieldPrefs.DEFAULT_PLANET_MAX_BRIGHTNESS_PERCENT, "%"))
+        })
+        root.addView(section("Rare Events") {
+            addView(switchRow("Occasional black holes", StarfieldPrefs.KEY_BLACK_HOLES, StarfieldPrefs.DEFAULT_BLACK_HOLES))
+            addView(intSlider("Black-hole chance", StarfieldPrefs.KEY_BLACK_HOLE_CHANCE, 0, 100, StarfieldPrefs.DEFAULT_BLACK_HOLE_CHANCE_PERCENT, "%"))
+            addView(intSlider("Comet frequency", StarfieldPrefs.KEY_COMET_FREQUENCY, 0, 100, StarfieldPrefs.DEFAULT_COMET_FREQUENCY_PERCENT, "%"))
+        })
+        root.addView(section("Nebulas") {
+            addView(switchRow("Random nebula clouds", StarfieldPrefs.KEY_NEBULAS, StarfieldPrefs.DEFAULT_NEBULAS))
+            addView(intSlider("Nebula amount", StarfieldPrefs.KEY_NEBULA_COUNT, 0, 20, StarfieldPrefs.DEFAULT_NEBULA_COUNT, " clouds"))
+            addView(intSlider("Nebula brightness", StarfieldPrefs.KEY_NEBULA_BRIGHTNESS, 1, 100, StarfieldPrefs.DEFAULT_NEBULA_BRIGHTNESS_PERCENT, "%"))
+            addView(intSlider("Nebula motion", StarfieldPrefs.KEY_NEBULA_MOTION, 0, 100, StarfieldPrefs.DEFAULT_NEBULA_MOTION_PERCENT, "%"))
+            addView(intSlider("Palette intensity", StarfieldPrefs.KEY_NEBULA_PALETTE_INTENSITY, 0, 100, StarfieldPrefs.DEFAULT_NEBULA_PALETTE_INTENSITY_PERCENT, "%"))
+        })
+        root.addView(section("Visual Details") {
+            addView(paletteSelector())
+            addView(intSlider("Star temperature", StarfieldPrefs.KEY_STAR_TEMPERATURE, -100, 100, StarfieldPrefs.DEFAULT_STAR_TEMPERATURE_PERCENT, "%"))
+            addView(switchRow("Subtle vignette", StarfieldPrefs.KEY_VIGNETTE, StarfieldPrefs.DEFAULT_VIGNETTE))
+            addView(switchRow("Motion trails", StarfieldPrefs.KEY_TRAILS, StarfieldPrefs.DEFAULT_TRAILS))
+            addView(switchRow("Faint orbit guide lines", StarfieldPrefs.KEY_ORBIT_LINES, StarfieldPrefs.DEFAULT_ORBIT_LINES))
+            addView(switchRow("Soft star glow", StarfieldPrefs.KEY_GLOW, StarfieldPrefs.DEFAULT_GLOW))
+        })
 
         scroll.addView(root)
         setContentView(scroll)
@@ -199,74 +85,140 @@ class WallpaperSettingsActivity : Activity() {
 
     private fun header(text: String): TextView = TextView(this).apply {
         this.text = text
-        textSize = 28f
+        textSize = 30f
         setTextColor(Color.WHITE)
-        gravity = Gravity.START
-        setPadding(0, 0, 0, 18)
+        setPadding(0, 0, 0, dp(12))
     }
 
-    private fun body(text: String): TextView = TextView(this).apply {
-        this.text = text
-        textSize = 15f
-        setTextColor(Color.rgb(190, 205, 235))
-        setPadding(0, 0, 0, 28)
-    }
-
-    private fun sectionLabel(text: String): TextView = TextView(this).apply {
-        this.text = text
-        textSize = 18f
-        setTextColor(Color.rgb(220, 230, 255))
-        setPadding(0, 26, 0, 6)
-    }
-
-    private fun fpsSelector(): LinearLayout {
-        val box = LinearLayout(this).apply {
+    private fun section(title: String, build: LinearLayout.() -> Unit): View {
+        val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, 8, 0, 18)
+            setPadding(dp(16), dp(14), dp(16), dp(16))
         }
+        content.addView(TextView(this).apply {
+            text = title
+            textSize = 18f
+            setTextColor(Color.rgb(247, 250, 255))
+            setPadding(0, 0, 0, dp(8))
+        })
+        content.build()
 
-        val title = TextView(this).apply {
-            text = "FPS limit"
-            textSize = 15f
-            setTextColor(Color.WHITE)
-            setPadding(0, 0, 0, 6)
-        }
-        box.addView(title)
-
-        val currentFps = StarfieldPrefs.validFps(prefs.getInt(StarfieldPrefs.KEY_TARGET_FPS, StarfieldPrefs.DEFAULT_TARGET_FPS))
-        val group = RadioGroup(this).apply {
-            orientation = RadioGroup.VERTICAL
-        }
-
-        addFpsOption(group, 30, "30 FPS - battery saving", currentFps)
-        addFpsOption(group, 60, "60 FPS - normal", currentFps)
-        addFpsOption(group, 90, "90 FPS - smooth", currentFps)
-        addFpsOption(group, 120, "120 FPS - extreme", currentFps)
-
-        group.setOnCheckedChangeListener { _, checkedId ->
-            val fps = when (checkedId) {
-                30 -> 30
-                90 -> 90
-                120 -> 120
-                else -> 60
+        return MaterialCardView(this).apply {
+            radius = dp(8).toFloat()
+            cardElevation = 0f
+            setCardBackgroundColor(Color.rgb(16, 21, 34))
+            addView(content)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(12)
             }
-            prefs.edit().putInt(StarfieldPrefs.KEY_TARGET_FPS, fps).commit()
         }
-
-        box.addView(group)
-        return box
     }
 
-    private fun addFpsOption(group: RadioGroup, fps: Int, label: String, currentFps: Int) {
-        val button = RadioButton(this).apply {
-            id = fps
-            text = label
-            textSize = 15f
-            setTextColor(Color.WHITE)
-            isChecked = fps == currentFps
-            setPadding(0, 4, 0, 4)
+    private fun presetRow(): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(presetButton("Battery") { applyBatteryPreset() })
+            addView(presetButton("Balanced") { applyBalancedPreset() })
+            addView(presetButton("Cinematic") { applyCinematicPreset() })
+            addView(presetButton("Max") { applyMaxPreset() })
         }
-        group.addView(button)
+    }
+
+    private fun presetButton(label: String, action: () -> Unit): MaterialButton {
+        return MaterialButton(this).apply {
+            text = label
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(24, 32, 51))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(6)
+            }
+            setOnClickListener {
+                action()
+                Toast.makeText(this@WallpaperSettingsActivity, "$label preset applied", Toast.LENGTH_SHORT).show()
+                recreate()
+            }
+        }
+    }
+
+    private fun fpsSelector(): View {
+        val currentFps = StarfieldPrefs.targetFps(prefs)
+        val group = MaterialButtonToggleGroup(this).apply {
+            isSingleSelection = true
+            isSelectionRequired = true
+            orientation = LinearLayout.HORIZONTAL
+        }
+        addToggleButton(group, 30, "30", currentFps == 30)
+        addToggleButton(group, 60, "60", currentFps == 60)
+        addToggleButton(group, 90, "90", currentFps == 90)
+        addToggleButton(group, 120, "120", currentFps == 120)
+        group.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (isChecked) prefs.edit().putInt(StarfieldPrefs.KEY_TARGET_FPS, checkedId).apply()
+        }
+        return labeledBlock("FPS limit", group)
+    }
+
+    private fun powerSaveSelector(): View {
+        val current = StarfieldPrefs.powerSaveBehavior(prefs)
+        val group = MaterialButtonToggleGroup(this).apply {
+            isSingleSelection = true
+            isSelectionRequired = true
+            orientation = LinearLayout.VERTICAL
+        }
+        val pauseId = View.generateViewId()
+        val capId = View.generateViewId()
+        val ignoreId = View.generateViewId()
+        addToggleButton(group, pauseId, "Pause on Battery Saver", current == StarfieldPrefs.POWER_SAVE_PAUSE)
+        addToggleButton(group, capId, "Cap to 30 FPS", current == StarfieldPrefs.POWER_SAVE_CAP_30)
+        addToggleButton(group, ignoreId, "Ignore Battery Saver", current == StarfieldPrefs.POWER_SAVE_IGNORE)
+        group.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            val value = when (checkedId) {
+                capId -> StarfieldPrefs.POWER_SAVE_CAP_30
+                ignoreId -> StarfieldPrefs.POWER_SAVE_IGNORE
+                else -> StarfieldPrefs.POWER_SAVE_PAUSE
+            }
+            prefs.edit().putString(StarfieldPrefs.KEY_POWER_SAVE_BEHAVIOR, value).apply()
+        }
+        return labeledBlock("Battery Saver behavior", group)
+    }
+
+    private fun paletteSelector(): View {
+        val current = prefs.getInt(StarfieldPrefs.KEY_PALETTE, StarfieldPrefs.DEFAULT_PALETTE)
+        val group = MaterialButtonToggleGroup(this).apply {
+            isSingleSelection = true
+            isSelectionRequired = true
+            orientation = LinearLayout.VERTICAL
+        }
+        addToggleButton(group, StarfieldPrefs.PALETTE_NATURAL + 2000, "Natural", current == StarfieldPrefs.PALETTE_NATURAL)
+        addToggleButton(group, StarfieldPrefs.PALETTE_AURORA + 2000, "Aurora", current == StarfieldPrefs.PALETTE_AURORA)
+        addToggleButton(group, StarfieldPrefs.PALETTE_MAGENTA + 2000, "Magenta", current == StarfieldPrefs.PALETTE_MAGENTA)
+        addToggleButton(group, StarfieldPrefs.PALETTE_DEEP_SPACE + 2000, "Deep Space", current == StarfieldPrefs.PALETTE_DEEP_SPACE)
+        group.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (isChecked) prefs.edit().putInt(StarfieldPrefs.KEY_PALETTE, checkedId - 2000).apply()
+        }
+        return labeledBlock("Palette", group)
+    }
+
+    private fun addToggleButton(group: MaterialButtonToggleGroup, id: Int, label: String, checked: Boolean) {
+        val button = MaterialButton(this).apply {
+            this.id = id
+            text = label
+            isAllCaps = false
+            isCheckable = true
+            setTextColor(Color.WHITE)
+        }
+        group.addView(button, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        if (checked) group.check(id)
     }
 
     private fun intSlider(
@@ -275,50 +227,116 @@ class WallpaperSettingsActivity : Activity() {
         min: Int,
         max: Int,
         defaultValue: Int,
-        valueSuffix: String
-    ): LinearLayout {
+        suffix: String
+    ): View {
         val current = prefs.getInt(key, defaultValue).coerceIn(min, max)
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, 8, 0, 18)
-        }
-
         val labelView = TextView(this).apply {
-            text = "$label: $current$valueSuffix"
-            textSize = 15f
-            setTextColor(Color.WHITE)
+            text = "$label: $current$suffix"
+            textSize = 14f
+            setTextColor(Color.rgb(247, 250, 255))
         }
-
-        val seekBar = SeekBar(this).apply {
-            this.max = max - min
-            progress = current - min
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    val value = min + progress
-                    labelView.text = "$label: $value$valueSuffix"
-                    if (fromUser) prefs.edit().putInt(key, value).commit()
-                }
-
-                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
-                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
-            })
+        val slider = Slider(this).apply {
+            valueFrom = min.toFloat()
+            valueTo = max.toFloat()
+            stepSize = 1f
+            value = current.toFloat()
+            addOnChangeListener { _, value, fromUser ->
+                val rounded = value.toInt()
+                labelView.text = "$label: $rounded$suffix"
+                if (fromUser) prefs.edit().putInt(key, rounded).apply()
+            }
         }
-
-        box.addView(labelView)
-        box.addView(seekBar)
-        return box
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, dp(10))
+            addView(labelView)
+            addView(slider)
+        }
     }
 
-    private fun checkBox(label: String, key: String, defaultValue: Boolean): CheckBox {
-        return CheckBox(this).apply {
+    private fun switchRow(label: String, key: String, defaultValue: Boolean): SwitchMaterial {
+        return SwitchMaterial(this).apply {
             text = label
             textSize = 15f
             setTextColor(Color.WHITE)
             isChecked = prefs.getBoolean(key, defaultValue)
-            setPadding(0, 8, 0, 8)
-            setOnCheckedChangeListener { _, isChecked ->
-                prefs.edit().putBoolean(key, isChecked).commit()
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, dp(6))
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean(key, checked).apply()
             }
         }
     }
+
+    private fun labeledBlock(label: String, child: View): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, dp(12))
+            addView(TextView(this@WallpaperSettingsActivity).apply {
+                text = label
+                textSize = 14f
+                setTextColor(Color.rgb(184, 199, 232))
+                setPadding(0, 0, 0, dp(6))
+            })
+            addView(child)
+        }
+    }
+
+    private fun applyBatteryPreset() {
+        prefs.edit()
+            .putInt(StarfieldPrefs.KEY_TARGET_FPS, 30)
+            .putInt(StarfieldPrefs.KEY_STAR_COUNT, 2400)
+            .putInt(StarfieldPrefs.KEY_INTERSTELLAR_DUST, 12)
+            .putInt(StarfieldPrefs.KEY_NEBULA_COUNT, 3)
+            .putInt(StarfieldPrefs.KEY_NEBULA_BRIGHTNESS, 62)
+            .putInt(StarfieldPrefs.KEY_COMET_FREQUENCY, 4)
+            .putBoolean(StarfieldPrefs.KEY_BLACK_HOLES, false)
+            .putBoolean(StarfieldPrefs.KEY_GLOW, true)
+            .putString(StarfieldPrefs.KEY_POWER_SAVE_BEHAVIOR, StarfieldPrefs.POWER_SAVE_PAUSE)
+            .apply()
+    }
+
+    private fun applyBalancedPreset() {
+        prefs.edit()
+            .putInt(StarfieldPrefs.KEY_TARGET_FPS, StarfieldPrefs.DEFAULT_TARGET_FPS)
+            .putInt(StarfieldPrefs.KEY_STAR_COUNT, StarfieldPrefs.DEFAULT_STAR_COUNT)
+            .putInt(StarfieldPrefs.KEY_INTERSTELLAR_DUST, StarfieldPrefs.DEFAULT_INTERSTELLAR_DUST_PERCENT)
+            .putInt(StarfieldPrefs.KEY_NEBULA_COUNT, StarfieldPrefs.DEFAULT_NEBULA_COUNT)
+            .putInt(StarfieldPrefs.KEY_NEBULA_BRIGHTNESS, StarfieldPrefs.DEFAULT_NEBULA_BRIGHTNESS_PERCENT)
+            .putInt(StarfieldPrefs.KEY_COMET_FREQUENCY, StarfieldPrefs.DEFAULT_COMET_FREQUENCY_PERCENT)
+            .putBoolean(StarfieldPrefs.KEY_BLACK_HOLES, StarfieldPrefs.DEFAULT_BLACK_HOLES)
+            .putBoolean(StarfieldPrefs.KEY_GLOW, StarfieldPrefs.DEFAULT_GLOW)
+            .putString(StarfieldPrefs.KEY_POWER_SAVE_BEHAVIOR, StarfieldPrefs.DEFAULT_POWER_SAVE_BEHAVIOR)
+            .apply()
+    }
+
+    private fun applyCinematicPreset() {
+        prefs.edit()
+            .putInt(StarfieldPrefs.KEY_TARGET_FPS, 60)
+            .putInt(StarfieldPrefs.KEY_STAR_COUNT, 7200)
+            .putInt(StarfieldPrefs.KEY_INTERSTELLAR_DUST, 34)
+            .putInt(StarfieldPrefs.KEY_NEBULA_COUNT, 10)
+            .putInt(StarfieldPrefs.KEY_NEBULA_BRIGHTNESS, 92)
+            .putInt(StarfieldPrefs.KEY_COMET_FREQUENCY, 18)
+            .putInt(StarfieldPrefs.KEY_BLACK_HOLE_CHANCE, 18)
+            .putBoolean(StarfieldPrefs.KEY_BLACK_HOLES, true)
+            .putBoolean(StarfieldPrefs.KEY_GLOW, true)
+            .apply()
+    }
+
+    private fun applyMaxPreset() {
+        prefs.edit()
+            .putInt(StarfieldPrefs.KEY_TARGET_FPS, 120)
+            .putInt(StarfieldPrefs.KEY_STAR_COUNT, StarfieldPrefs.MAX_STAR_COUNT)
+            .putInt(StarfieldPrefs.KEY_INTERSTELLAR_DUST, 52)
+            .putInt(StarfieldPrefs.KEY_NEBULA_COUNT, 16)
+            .putInt(StarfieldPrefs.KEY_NEBULA_BRIGHTNESS, 100)
+            .putInt(StarfieldPrefs.KEY_COMET_FREQUENCY, 34)
+            .putInt(StarfieldPrefs.KEY_BLACK_HOLE_CHANCE, 28)
+            .putBoolean(StarfieldPrefs.KEY_BLACK_HOLES, true)
+            .putBoolean(StarfieldPrefs.KEY_GLOW, true)
+            .apply()
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }

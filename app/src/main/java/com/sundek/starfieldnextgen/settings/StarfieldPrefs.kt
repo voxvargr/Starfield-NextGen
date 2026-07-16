@@ -2,6 +2,7 @@ package com.sundek.starfieldnextgen.settings
 
 import android.content.Context
 import android.content.SharedPreferences
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 data class StarfieldConfig(
@@ -27,7 +28,12 @@ data class StarfieldConfig(
     val orbitLinesEnabled: Boolean,
     val glowEnabled: Boolean,
     val nebulasEnabled: Boolean,
-    val blackHolesEnabled: Boolean
+    val blackHolesEnabled: Boolean,
+    val palette: Int,
+    val vignetteEnabled: Boolean,
+    val starTemperature: Float,
+    val cometFrequency: Float,
+    val nebulaPaletteIntensity: Float
 )
 
 object StarfieldPrefs {
@@ -56,6 +62,21 @@ object StarfieldPrefs {
     const val KEY_GLOW = "glow_enabled"
     const val KEY_NEBULAS = "nebulas_enabled"
     const val KEY_BLACK_HOLES = "black_holes_enabled"
+    const val KEY_POWER_SAVE_BEHAVIOR = "power_save_behavior"
+    const val KEY_PALETTE = "palette"
+    const val KEY_VIGNETTE = "vignette_enabled"
+    const val KEY_STAR_TEMPERATURE = "star_temperature_percent"
+    const val KEY_COMET_FREQUENCY = "comet_frequency_percent"
+    const val KEY_NEBULA_PALETTE_INTENSITY = "nebula_palette_intensity_percent"
+
+    const val POWER_SAVE_PAUSE = "pause"
+    const val POWER_SAVE_CAP_30 = "cap_30"
+    const val POWER_SAVE_IGNORE = "ignore"
+
+    const val PALETTE_NATURAL = 0
+    const val PALETTE_AURORA = 1
+    const val PALETTE_MAGENTA = 2
+    const val PALETTE_DEEP_SPACE = 3
 
     const val MIN_STAR_COUNT = 120
     const val MAX_STAR_COUNT = 12000
@@ -83,6 +104,12 @@ object StarfieldPrefs {
     const val DEFAULT_GLOW = true
     const val DEFAULT_NEBULAS = true
     const val DEFAULT_BLACK_HOLES = true
+    const val DEFAULT_POWER_SAVE_BEHAVIOR = POWER_SAVE_PAUSE
+    const val DEFAULT_PALETTE = PALETTE_NATURAL
+    const val DEFAULT_VIGNETTE = true
+    const val DEFAULT_STAR_TEMPERATURE_PERCENT = 0
+    const val DEFAULT_COMET_FREQUENCY_PERCENT = 12
+    const val DEFAULT_NEBULA_PALETTE_INTENSITY_PERCENT = 78
 
     fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -112,6 +139,9 @@ object StarfieldPrefs {
         val starMaxBrightnessPercent = sp.getInt(KEY_STAR_MAX_BRIGHTNESS, DEFAULT_STAR_MAX_BRIGHTNESS_PERCENT).coerceIn(20, 220)
         val nebulasEnabled = sp.getBoolean(KEY_NEBULAS, DEFAULT_NEBULAS)
         val blackHolesEnabled = sp.getBoolean(KEY_BLACK_HOLES, DEFAULT_BLACK_HOLES)
+        val starTemperaturePercent = sp.getInt(KEY_STAR_TEMPERATURE, DEFAULT_STAR_TEMPERATURE_PERCENT).coerceIn(-100, 100)
+        val cometFrequencyPercent = sp.getInt(KEY_COMET_FREQUENCY, DEFAULT_COMET_FREQUENCY_PERCENT).coerceIn(0, 100)
+        val nebulaPaletteIntensityPercent = sp.getInt(KEY_NEBULA_PALETTE_INTENSITY, DEFAULT_NEBULA_PALETTE_INTENSITY_PERCENT).coerceIn(0, 100)
         var starCountPref = sp.getInt(KEY_STAR_COUNT, DEFAULT_STAR_COUNT)
         if (starCountPref in 8200 until MAX_STAR_COUNT) {
             starCountPref = MAX_STAR_COUNT
@@ -141,13 +171,38 @@ object StarfieldPrefs {
             orbitLinesEnabled = sp.getBoolean(KEY_ORBIT_LINES, DEFAULT_ORBIT_LINES),
             glowEnabled = sp.getBoolean(KEY_GLOW, DEFAULT_GLOW),
             nebulasEnabled = nebulasEnabled,
-            blackHolesEnabled = blackHolesEnabled
+            blackHolesEnabled = blackHolesEnabled,
+            palette = sp.getInt(KEY_PALETTE, DEFAULT_PALETTE).coerceIn(PALETTE_NATURAL, PALETTE_DEEP_SPACE),
+            vignetteEnabled = sp.getBoolean(KEY_VIGNETTE, DEFAULT_VIGNETTE),
+            starTemperature = starTemperaturePercent / 100f,
+            cometFrequency = cometFrequencyPercent / 100f,
+            nebulaPaletteIntensity = lerp(0.35f, 1.35f, nebulaPaletteIntensityPercent / 100f)
         )
     }
 
     fun validFps(value: Int): Int = when (value) {
         30, 60, 90, 120 -> value
         else -> DEFAULT_TARGET_FPS
+    }
+
+    fun targetFps(prefs: SharedPreferences): Int =
+        validFps(prefs.getInt(KEY_TARGET_FPS, DEFAULT_TARGET_FPS))
+
+    fun powerSaveBehavior(prefs: SharedPreferences): String {
+        return when (prefs.getString(KEY_POWER_SAVE_BEHAVIOR, DEFAULT_POWER_SAVE_BEHAVIOR)) {
+            POWER_SAVE_CAP_30 -> POWER_SAVE_CAP_30
+            POWER_SAVE_IGNORE -> POWER_SAVE_IGNORE
+            else -> POWER_SAVE_PAUSE
+        }
+    }
+
+    fun shouldPauseForPowerSave(prefs: SharedPreferences, powerSave: Boolean): Boolean {
+        return powerSave && powerSaveBehavior(prefs) == POWER_SAVE_PAUSE
+    }
+
+    fun effectiveFps(prefs: SharedPreferences, powerSave: Boolean): Int {
+        val fps = targetFps(prefs)
+        return if (powerSave && powerSaveBehavior(prefs) == POWER_SAVE_CAP_30) min(fps, 30) else fps
     }
 
     fun speedPercentFromConfig(config: StarfieldConfig): Int {

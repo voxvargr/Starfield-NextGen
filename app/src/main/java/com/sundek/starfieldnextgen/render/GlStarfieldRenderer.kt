@@ -30,6 +30,7 @@ class GlStarfieldRenderer(private val context: Context) {
         const val MAX_DUST = 3200
         const val MAX_CLUSTERS = 6
         const val MAX_BLACK_HOLES = 1
+        const val MAX_COMETS = 4
         const val NEBULA_LOBES = 6
 
         const val TYPE_WARM_WHITE = 0
@@ -244,6 +245,24 @@ class GlStarfieldRenderer(private val context: Context) {
     private val blackHoleRot = FloatArray(MAX_BLACK_HOLES)
     private val blackHoleTilt = FloatArray(MAX_BLACK_HOLES)
     private val blackHoleDiskHue = FloatArray(MAX_BLACK_HOLES)
+    private val blackHoleLensActive = BooleanArray(MAX_BLACK_HOLES)
+    private val blackHoleProjectedX = FloatArray(MAX_BLACK_HOLES)
+    private val blackHoleProjectedY = FloatArray(MAX_BLACK_HOLES)
+    private val blackHoleCoreRadius = FloatArray(MAX_BLACK_HOLES)
+    private val blackHoleInfluenceRadius = FloatArray(MAX_BLACK_HOLES)
+
+    private val cometActive = BooleanArray(MAX_COMETS)
+    private val cometX = FloatArray(MAX_COMETS)
+    private val cometY = FloatArray(MAX_COMETS)
+    private val cometVx = FloatArray(MAX_COMETS)
+    private val cometVy = FloatArray(MAX_COMETS)
+    private val cometLength = FloatArray(MAX_COMETS)
+    private val cometAge = FloatArray(MAX_COMETS)
+    private val cometLife = FloatArray(MAX_COMETS)
+    private val cometR = FloatArray(MAX_COMETS)
+    private val cometG = FloatArray(MAX_COMETS)
+    private val cometB = FloatArray(MAX_COMETS)
+    private val cometAlpha = FloatArray(MAX_COMETS)
 
     private val starBuffer = newFloatBuffer(maxStars * 3 * POINT_FLOATS)
     private val planetBuffer = newFloatBuffer(maxStars * MAX_PLANETS_PER_SYSTEM * POINT_FLOATS)
@@ -253,6 +272,7 @@ class GlStarfieldRenderer(private val context: Context) {
     private val blackHoleCoreBuffer = newFloatBuffer(MAX_BLACK_HOLES * 2 * POINT_FLOATS)
     private val blackHoleDiskBuffer = newFloatBuffer(MAX_BLACK_HOLES * 40 * POINT_FLOATS)
     private val lensingScratch = FloatArray(3)
+    private val clearColorScratch = FloatArray(3)
 
     private var starProgram = 0
     private var lineProgram = 0
@@ -301,6 +321,7 @@ class GlStarfieldRenderer(private val context: Context) {
         for (i in 0 until MAX_DUST) resetDust(i, randomDepth = true)
         for (i in 0 until MAX_NEBULAS) resetNebula(i, randomDepth = true)
         for (i in 0 until MAX_BLACK_HOLES) resetBlackHole(i, randomDepth = true)
+        for (i in 0 until MAX_COMETS) resetComet(i, randomDepth = true)
         initialized = true
     }
 
@@ -320,6 +341,13 @@ class GlStarfieldRenderer(private val context: Context) {
         if (config.blackHolesEnabled && (!previous.blackHolesEnabled || config.blackHoleChance > previous.blackHoleChance + 0.15f)) {
             for (i in 0 until MAX_BLACK_HOLES) resetBlackHole(i, randomDepth = true)
         }
+        if (config.palette != previous.palette) {
+            for (i in 0 until MAX_NEBULAS) resetNebula(i, randomDepth = true)
+            for (i in 0 until MAX_COMETS) resetComet(i, randomDepth = true)
+        }
+        if (config.cometFrequency > 0.001f && previous.cometFrequency <= 0.001f) {
+            for (i in 0 until MAX_COMETS) resetComet(i, randomDepth = true)
+        }
     }
 
     fun draw(dtSeconds: Float, timeSeconds: Float) {
@@ -327,7 +355,8 @@ class GlStarfieldRenderer(private val context: Context) {
         val dt = dtSeconds.coerceIn(0.001f, 0.05f)
 
         GLES20.glViewport(0, 0, width, height)
-        GLES20.glClearColor(0.002f, 0.004f, 0.010f, 1f)
+        val clear = backgroundClearColor()
+        GLES20.glClearColor(clear[0], clear[1], clear[2], 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         GLES20.glEnable(GLES20.GL_BLEND)
 
@@ -340,7 +369,7 @@ class GlStarfieldRenderer(private val context: Context) {
         drawNebulas(dt, animationTimeSeconds)
         drawBlackHoles(dt, animationTimeSeconds)
         drawDust(dt)
-        drawTrails(dt, animationTimeSeconds)
+        drawComets(dt)
         drawStarsAndPlanets(dt, animationTimeSeconds)
     }
 
@@ -360,11 +389,14 @@ class GlStarfieldRenderer(private val context: Context) {
         val count = config.starCount.coerceIn(0, maxStars)
         starBuffer.clear()
         planetBuffer.clear()
+        lineBuffer.clear()
         var starVertexCount = 0
         var planetVertexCount = 0
+        var trailVertexCount = 0
         val pxToNdcX = 2f / width.toFloat()
         val pxToNdcY = 2f / height.toFloat()
         val wrappedTime = wrapPositive(timeSeconds, 240f)
+        val starTemperature = config.starTemperature.coerceIn(-1f, 1f)
 
         for (i in 0 until count) {
             val zVelocity = config.flightSpeed * starSpeed[i]
@@ -421,7 +453,28 @@ class GlStarfieldRenderer(private val context: Context) {
             val lensedStar = applyBlackHoleLensing(projectedX, projectedY, alpha)
             projectedX = lensedStar[0]
             projectedY = lensedStar[1]
-            alpha = lensedStar[2]
+            alpha = lensedStar[2] * visualVignette(projectedX, projectedY)
+
+            val starRed = adjustedStarR(starR[i], starTemperature)
+            val starGreen = adjustedStarG(starG[i], starTemperature)
+            val starBlue = adjustedStarB(starB[i], starTemperature)
+
+            if (config.trailsEnabled && starZ[i] <= 0.60f && starZ[i] >= 0.045f) {
+                val trailBackTime = dt * 4.2f
+                val previousZ = starZ[i] + config.flightSpeed * starSpeed[i] * trailBackTime
+                val previousRawX = projectX(starX[i] - starDriftX[i] * config.starDirectionDrift * config.flightSpeed * trailBackTime, previousZ)
+                val previousRawY = projectY(starY[i] - starDriftY[i] * config.starDirectionDrift * config.flightSpeed * trailBackTime, previousZ)
+                val closeness = ((0.62f - starZ[i]) / 0.58f).coerceIn(0f, 1f)
+                val trailAlpha = (0.06f + closeness * 0.22f) * spawnFade
+                val lensedPrev = applyBlackHoleLensing(previousRawX, previousRawY, trailAlpha)
+                val previousX = lensedPrev[0]
+                val previousY = lensedPrev[1]
+                val previousAlpha = lensedPrev[2] * visualVignette(previousX, previousY)
+                val currentAlpha = trailAlpha * 0.55f * visualVignette(projectedX, projectedY)
+                putLineVertex(lineBuffer, previousX, previousY, starRed, starGreen, starBlue, previousAlpha)
+                putLineVertex(lineBuffer, projectedX, projectedY, starRed, starGreen, starBlue, currentAlpha)
+                trailVertexCount += 2
+            }
 
             val binaryFade = if (starIsBinary[i]) ((0.225f - starZ[i]) / 0.120f).coerceIn(0f, 1f).let { smooth01(it) } else 0f
             if (alpha > 0.004f) {
@@ -443,17 +496,26 @@ class GlStarfieldRenderer(private val context: Context) {
                     val companionY = projectedY + rotatedY * companionOffset * pxToNdcY
                     val centerAlpha = alpha * (1f - binaryFade * 0.90f)
                     if (centerAlpha > 0.006f) {
-                        putPoint(starBuffer, projectedX, projectedY, pointSize, starR[i], starG[i], starB[i], centerAlpha.coerceIn(0f, 1.05f))
+                        putPoint(starBuffer, projectedX, projectedY, pointSize, starRed, starGreen, starBlue, centerAlpha.coerceIn(0f, 1.05f))
                         starVertexCount++
                     }
                     val primarySize = (pointSize * (0.78f + (1.0f - companionMass / 1.25f) * 0.22f + binaryFade * 0.08f)).coerceAtLeast(0.75f)
                     val companionSize = (pointSize * binaryCompanionSize[i]).coerceAtLeast(0.65f)
-                    putPoint(starBuffer, primaryX, primaryY, primarySize, starR[i], starG[i], starB[i], (alpha * binaryFade * 0.98f).coerceIn(0f, 1.18f))
+                    putPoint(starBuffer, primaryX, primaryY, primarySize, starRed, starGreen, starBlue, (alpha * binaryFade * 0.98f).coerceIn(0f, 1.18f))
                     starVertexCount++
-                    putPoint(starBuffer, companionX, companionY, companionSize, binaryR[i], binaryG[i], binaryB[i], (alpha * binaryFade * binaryCompanionLuminosity[i] * 0.90f).coerceIn(0f, 1.10f))
+                    putPoint(
+                        starBuffer,
+                        companionX,
+                        companionY,
+                        companionSize,
+                        adjustedStarR(binaryR[i], starTemperature),
+                        adjustedStarG(binaryG[i], starTemperature),
+                        adjustedStarB(binaryB[i], starTemperature),
+                        (alpha * binaryFade * binaryCompanionLuminosity[i] * 0.90f).coerceIn(0f, 1.10f)
+                    )
                     starVertexCount++
                 } else {
-                    putPoint(starBuffer, projectedX, projectedY, pointSize, starR[i], starG[i], starB[i], alpha.coerceIn(0f, 1.28f))
+                    putPoint(starBuffer, projectedX, projectedY, pointSize, starRed, starGreen, starBlue, alpha.coerceIn(0f, 1.28f))
                     starVertexCount++
                 }
             }
@@ -481,7 +543,7 @@ class GlStarfieldRenderer(private val context: Context) {
                     val lensedPlanet = applyBlackHoleLensing(px, py, pAlpha)
                     val finalPx = lensedPlanet[0]
                     val finalPy = lensedPlanet[1]
-                    pAlpha = lensedPlanet[2]
+                    pAlpha = lensedPlanet[2] * visualVignette(finalPx, finalPy)
                     if (finalPx > -1.08f && finalPx < 1.08f && finalPy > -1.08f && finalPy < 1.08f && pSize < pointSize) {
                         putPoint(planetBuffer, finalPx, finalPy, pSize, litR, litG, litB, pAlpha)
                         planetVertexCount++
@@ -490,6 +552,11 @@ class GlStarfieldRenderer(private val context: Context) {
             }
         }
 
+        if (trailVertexCount > 0) {
+            lineBuffer.flip()
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
+            drawLineBuffer(lineBuffer, trailVertexCount)
+        }
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
         if (starVertexCount > 0) {
             starBuffer.flip()
@@ -524,7 +591,8 @@ class GlStarfieldRenderer(private val context: Context) {
             val farFade = smooth01(((1.55f - dustZ[i]) / 0.70f).coerceIn(0f, 1f))
             val close = ((0.72f - dustZ[i]) / 0.68f).coerceIn(0f, 1f)
             val speedVisibility = (0.45f + config.flightSpeed * 1.25f).coerceIn(0.45f, 1.25f)
-            val alpha = dustAlpha[i] * (0.55f + close * 1.20f) * spawnFade * farFade * speedVisibility
+            val alpha = dustAlpha[i] * (0.55f + close * 1.20f) * spawnFade * farFade * speedVisibility *
+                visualVignette(projectedX, projectedY)
             if (alpha <= 0.002f) continue
 
             val pointSize = (dustBaseSize[i] * (0.82f + close * 2.20f)).coerceIn(0.45f, 3.25f)
@@ -538,57 +606,50 @@ class GlStarfieldRenderer(private val context: Context) {
         drawPointBuffer(dustBuffer, vertexCount)
     }
 
-    private fun drawTrails(dt: Float, timeSeconds: Float) {
-        if (!config.trailsEnabled) return
-        val count = config.starCount.coerceIn(0, maxStars)
+    private fun drawComets(dt: Float) {
+        val frequency = config.cometFrequency.coerceIn(0f, 1f)
+        if (frequency <= 0.002f) return
+
         lineBuffer.clear()
         var vertexCount = 0
+        for (i in 0 until MAX_COMETS) {
+            cometAge[i] += dt
+            if (!cometActive[i]) {
+                if (cometAge[i] >= 0f) resetComet(i, randomDepth = false)
+                continue
+            }
 
-        for (i in 0 until count) {
-            val z = starZ[i]
-            if (z > 0.60f || z < 0.045f) continue
-            val currentRawX = projectX(starX[i], z)
-            val currentRawY = projectY(starY[i], z)
-            if (currentRawX < -1.15f || currentRawX > 1.15f || currentRawY < -1.15f || currentRawY > 1.15f) continue
+            cometX[i] += cometVx[i] * dt
+            cometY[i] += cometVy[i] * dt
+            if (cometAge[i] >= cometLife[i] || cometX[i] < -1.55f || cometX[i] > 1.55f || cometY[i] < -1.45f || cometY[i] > 1.45f) {
+                resetComet(i, randomDepth = false)
+                continue
+            }
 
-            val trailBackTime = dt * 4.2f
-            val previousZ = z + config.flightSpeed * starSpeed[i] * trailBackTime
-            val previousRawX = projectX(starX[i] - starDriftX[i] * config.starDirectionDrift * config.flightSpeed * trailBackTime, previousZ)
-            val previousRawY = projectY(starY[i] - starDriftY[i] * config.starDirectionDrift * config.flightSpeed * trailBackTime, previousZ)
-            val closeness = ((0.62f - z) / 0.58f).coerceIn(0f, 1f)
-            val spawnFade = smooth01(starSpawnFade[i])
-            val alpha = (0.06f + closeness * 0.22f) * spawnFade
-            val lensedPrev = applyBlackHoleLensing(previousRawX, previousRawY, alpha)
-            val previousX = lensedPrev[0]
-            val previousY = lensedPrev[1]
-            val previousAlpha = lensedPrev[2]
-            val lensedCurrent = applyBlackHoleLensing(currentRawX, currentRawY, alpha * 0.55f)
-            val currentX = lensedCurrent[0]
-            val currentY = lensedCurrent[1]
-            val currentAlpha = lensedCurrent[2]
-            putLineVertex(lineBuffer, previousX, previousY, starR[i], starG[i], starB[i], previousAlpha)
-            putLineVertex(lineBuffer, currentX, currentY, starR[i], starG[i], starB[i], currentAlpha)
+            val speed = sqrt(cometVx[i] * cometVx[i] + cometVy[i] * cometVy[i]).coerceAtLeast(0.001f)
+            val nx = cometVx[i] / speed
+            val ny = cometVy[i] / speed
+            val tailX = cometX[i] - nx * cometLength[i]
+            val tailY = cometY[i] - ny * cometLength[i]
+            val lifeProgress = (cometAge[i] / cometLife[i]).coerceIn(0f, 1f)
+            val fadeIn = smooth01((lifeProgress / 0.16f).coerceIn(0f, 1f))
+            val fadeOut = 1f - smooth01(((lifeProgress - 0.62f) / 0.38f).coerceIn(0f, 1f))
+            val alpha = cometAlpha[i] * fadeIn * fadeOut * visualVignette(cometX[i], cometY[i])
+            if (alpha <= 0.004f) continue
+
+            putLineVertex(lineBuffer, tailX, tailY, cometR[i], cometG[i], cometB[i], alpha * 0.12f)
+            putLineVertex(lineBuffer, cometX[i], cometY[i], cometR[i], cometG[i], cometB[i], alpha)
             vertexCount += 2
         }
 
         if (vertexCount == 0) return
         lineBuffer.flip()
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
-        GLES20.glUseProgram(lineProgram)
-        val stride = LINE_FLOATS * FLOAT_SIZE_BYTES
-        lineBuffer.position(0)
-        GLES20.glVertexAttribPointer(linePositionHandle, 2, GLES20.GL_FLOAT, false, stride, lineBuffer)
-        GLES20.glEnableVertexAttribArray(linePositionHandle)
-        lineBuffer.position(2)
-        GLES20.glVertexAttribPointer(lineColorHandle, 4, GLES20.GL_FLOAT, false, stride, lineBuffer)
-        GLES20.glEnableVertexAttribArray(lineColorHandle)
-        GLES20.glDrawArrays(GLES20.GL_LINES, 0, vertexCount)
-        GLES20.glDisableVertexAttribArray(linePositionHandle)
-        GLES20.glDisableVertexAttribArray(lineColorHandle)
-        lineBuffer.position(0)
+        drawLineBuffer(lineBuffer, vertexCount)
     }
 
     private fun drawBlackHoles(dt: Float, timeSeconds: Float) {
+        clearBlackHoleLensCache()
         if (!config.blackHolesEnabled || config.blackHoleChance <= 0.001f) return
         val wrappedTime = wrapPositive(timeSeconds, 240f)
         val pxToNdcX = 2f / width.toFloat()
@@ -619,6 +680,11 @@ class GlStarfieldRenderer(private val context: Context) {
             if (projectedX + influence < -1.28f || projectedX - influence > 1.28f || projectedY + influence < -1.28f || projectedY - influence > 1.28f) {
                 continue
             }
+            blackHoleLensActive[i] = true
+            blackHoleProjectedX[i] = projectedX
+            blackHoleProjectedY[i] = projectedY
+            blackHoleCoreRadius[i] = coreRadiusNdc
+            blackHoleInfluenceRadius[i] = influence
 
             // v0.17 used increasing radius by segment, which could look like a faint stray spiral.
             // This version uses compact elliptical rings, then draws the black core after the disk.
@@ -693,6 +759,7 @@ class GlStarfieldRenderer(private val context: Context) {
         var vertexCount = 0
         val motion = config.nebulaMotion.coerceIn(0f, 1f)
         val nebulaMotionSpeed = config.flightSpeed * (0.36f + motion * 1.18f)
+        val paletteIntensity = config.nebulaPaletteIntensity.coerceIn(0.35f, 1.35f)
 
         for (i in 0 until count) {
             val zStep = nebulaMotionSpeed * nebulaSpeed[i] * dt
@@ -742,8 +809,12 @@ class GlStarfieldRenderer(private val context: Context) {
             val uvScale = 0.66f + closeBoost * 1.18f
             val uBase = nebulaUvX[i] + timeSeconds * nebulaUvSpeedX[i] * 0.010f
             val vBase = nebulaUvY[i] + timeSeconds * nebulaUvSpeedY[i] * 0.010f
+            val nebulaRed = intensifiedColor(nebulaR[i], paletteIntensity)
+            val nebulaGreen = intensifiedColor(nebulaG[i], paletteIntensity)
+            val nebulaBlue = intensifiedColor(nebulaB[i], paletteIntensity)
+            val vignette = visualVignette(projectedX, projectedY)
 
-            putNebulaQuad(nebulaBuffer, projectedX, projectedY, w, h, nebulaR[i], nebulaG[i], nebulaB[i], alphaBase * (0.72f + nearFade * 0.10f), uBase, vBase, uvScale)
+            putNebulaQuad(nebulaBuffer, projectedX, projectedY, w, h, nebulaRed, nebulaGreen, nebulaBlue, alphaBase * (0.72f + nearFade * 0.10f) * vignette, uBase, vBase, uvScale)
             vertexCount += 6
 
             for (lobe in 1 until NEBULA_LOBES) {
@@ -756,10 +827,10 @@ class GlStarfieldRenderer(private val context: Context) {
                 val lh = h * (0.26f + 0.045f * ((lobe + 2) % 4)) * (0.92f + closeBoost * 0.22f + approachDiffuse * 0.08f)
                 val tintWarm = if (lobe % 2 == 0) 1.06f else 0.92f
                 val tintCool = if (lobe % 3 == 0) 1.10f else 0.96f
-                val lr = (nebulaR[i] * tintWarm + wobble * 0.035f).coerceIn(0f, 1f)
-                val lg = (nebulaG[i] * (0.96f + wobble * 0.030f)).coerceIn(0f, 1f)
-                val lb = (nebulaB[i] * tintCool - wobble * 0.025f).coerceIn(0f, 1f)
-                val la = alphaBase * ((0.54f - lobe * 0.040f).coerceAtLeast(0.24f))
+                val lr = (nebulaRed * tintWarm + wobble * 0.035f).coerceIn(0f, 1f)
+                val lg = (nebulaGreen * (0.96f + wobble * 0.030f)).coerceIn(0f, 1f)
+                val lb = (nebulaBlue * tintCool - wobble * 0.025f).coerceIn(0f, 1f)
+                val la = alphaBase * ((0.54f - lobe * 0.040f).coerceAtLeast(0.24f)) * visualVignette(lx, ly)
                 val lobeUvScale = uvScale * (1.08f + lobe * 0.10f)
                 putNebulaQuad(
                     nebulaBuffer,
@@ -811,12 +882,10 @@ class GlStarfieldRenderer(private val context: Context) {
         var la = alpha
         if (config.blackHolesEnabled && config.blackHoleChance > 0.001f) {
             for (i in 0 until MAX_BLACK_HOLES) {
-                if (!blackHoleActive[i]) continue
-                val z = blackHoleZ[i]
-                if (z <= 0.06f || z > 4.8f) continue
-                val bhX = projectX(blackHoleX[i], z)
-                val bhY = projectY(blackHoleY[i], z)
-                val influence = blackHoleInfluenceRadiusNdc(i)
+                if (!blackHoleLensActive[i]) continue
+                val bhX = blackHoleProjectedX[i]
+                val bhY = blackHoleProjectedY[i]
+                val influence = blackHoleInfluenceRadius[i]
                 val dx = lx - bhX
                 val dy = ly - bhY
                 val dist2 = dx * dx + dy * dy
@@ -826,7 +895,7 @@ class GlStarfieldRenderer(private val context: Context) {
                 val bend = influence * (0.10f + norm * 0.20f)
                 lx += (dx / dist) * bend * norm
                 ly += (dy / dist) * bend * norm
-                if (dist < blackHoleCoreRadiusNdc(i) * 1.05f) {
+                if (dist < blackHoleCoreRadius[i] * 1.05f) {
                     la *= 0.12f
                 } else {
                     la *= (1.0f + norm * 0.10f)
@@ -837,6 +906,16 @@ class GlStarfieldRenderer(private val context: Context) {
         lensingScratch[1] = ly
         lensingScratch[2] = la
         return lensingScratch
+    }
+
+    private fun clearBlackHoleLensCache() {
+        for (i in 0 until MAX_BLACK_HOLES) {
+            blackHoleLensActive[i] = false
+            blackHoleProjectedX[i] = 0f
+            blackHoleProjectedY[i] = 0f
+            blackHoleCoreRadius[i] = 0f
+            blackHoleInfluenceRadius[i] = 0f
+        }
     }
 
     private fun blackHoleCoreRadiusNdc(i: Int): Float {
@@ -863,6 +942,21 @@ class GlStarfieldRenderer(private val context: Context) {
         GLES20.glDisableVertexAttribArray(starPositionHandle)
         GLES20.glDisableVertexAttribArray(starPointSizeHandle)
         GLES20.glDisableVertexAttribArray(starColorHandle)
+        buffer.position(0)
+    }
+
+    private fun drawLineBuffer(buffer: FloatBuffer, vertexCount: Int) {
+        GLES20.glUseProgram(lineProgram)
+        val stride = LINE_FLOATS * FLOAT_SIZE_BYTES
+        buffer.position(0)
+        GLES20.glVertexAttribPointer(linePositionHandle, 2, GLES20.GL_FLOAT, false, stride, buffer)
+        GLES20.glEnableVertexAttribArray(linePositionHandle)
+        buffer.position(2)
+        GLES20.glVertexAttribPointer(lineColorHandle, 4, GLES20.GL_FLOAT, false, stride, buffer)
+        GLES20.glEnableVertexAttribArray(lineColorHandle)
+        GLES20.glDrawArrays(GLES20.GL_LINES, 0, vertexCount)
+        GLES20.glDisableVertexAttribArray(linePositionHandle)
+        GLES20.glDisableVertexAttribArray(lineColorHandle)
         buffer.position(0)
     }
 
@@ -1007,13 +1101,30 @@ class GlStarfieldRenderer(private val context: Context) {
         nebulaUvY[i] = randomRange(0f, 16f)
         nebulaUvSpeedX[i] = randomRange(-1.0f, 1.0f).let { if (abs(it) < 0.22f) it + 0.33f else it }
         nebulaUvSpeedY[i] = randomRange(-1.0f, 1.0f).let { if (abs(it) < 0.22f) it - 0.33f else it }
-        when (random.nextInt(5)) {
-            0 -> setNebulaColor(i, 0.40f, 0.48f, 1.00f)
-            1 -> setNebulaColor(i, 0.80f, 0.38f, 1.00f)
-            2 -> setNebulaColor(i, 1.00f, 0.44f, 0.30f)
-            3 -> setNebulaColor(i, 0.32f, 0.95f, 0.88f)
-            else -> setNebulaColor(i, 0.82f, 0.66f, 1.00f)
+        setRandomNebulaColor(i)
+    }
+
+    private fun resetComet(i: Int, randomDepth: Boolean) {
+        val frequency = config.cometFrequency.coerceIn(0f, 1f)
+        val active = frequency > 0.002f && random.nextFloat() < (0.08f + frequency * 0.58f).coerceIn(0.08f, 0.66f)
+        cometActive[i] = active
+        cometLife[i] = randomRange(1.0f, 2.25f)
+        cometLength[i] = randomRange(0.18f, 0.46f) * (0.72f + frequency * 0.55f)
+        cometAlpha[i] = randomRange(0.18f, 0.44f)
+
+        val direction = if (random.nextBoolean()) 1f else -1f
+        val angle = randomRange(-0.42f, 0.42f) + if (direction > 0f) 0.0f else Math.PI.toFloat()
+        val speed = randomRange(0.32f, 0.72f) * (0.72f + frequency * 0.74f)
+        cometVx[i] = cos(angle) * speed
+        cometVy[i] = sin(angle) * speed + randomRange(-0.08f, 0.08f)
+        cometX[i] = if (direction > 0f) randomRange(-1.34f, -0.82f) else randomRange(0.82f, 1.34f)
+        cometY[i] = randomRange(-0.92f, 0.92f)
+        cometAge[i] = if (active) {
+            if (randomDepth) randomRange(0f, cometLife[i] * 0.55f) else 0f
+        } else {
+            -randomRange(0.6f, 7.5f / (frequency + 0.12f))
         }
+        setCometColor(i)
     }
 
     private fun setNaturalStarColor(i: Int) {
@@ -1134,6 +1245,64 @@ class GlStarfieldRenderer(private val context: Context) {
         nebulaR[i] = r
         nebulaG[i] = g
         nebulaB[i] = b
+    }
+
+    private fun setRandomNebulaColor(i: Int) {
+        when (config.palette) {
+            StarfieldPrefs.PALETTE_AURORA -> when (random.nextInt(5)) {
+                0 -> setNebulaColor(i, 0.22f, 0.94f, 0.84f)
+                1 -> setNebulaColor(i, 0.32f, 0.66f, 1.00f)
+                2 -> setNebulaColor(i, 0.58f, 0.38f, 1.00f)
+                3 -> setNebulaColor(i, 0.68f, 1.00f, 0.62f)
+                else -> setNebulaColor(i, 0.36f, 0.88f, 1.00f)
+            }
+            StarfieldPrefs.PALETTE_MAGENTA -> when (random.nextInt(5)) {
+                0 -> setNebulaColor(i, 0.96f, 0.32f, 0.84f)
+                1 -> setNebulaColor(i, 0.76f, 0.28f, 1.00f)
+                2 -> setNebulaColor(i, 1.00f, 0.42f, 0.42f)
+                3 -> setNebulaColor(i, 0.92f, 0.62f, 1.00f)
+                else -> setNebulaColor(i, 1.00f, 0.56f, 0.74f)
+            }
+            StarfieldPrefs.PALETTE_DEEP_SPACE -> when (random.nextInt(5)) {
+                0 -> setNebulaColor(i, 0.28f, 0.42f, 1.00f)
+                1 -> setNebulaColor(i, 0.18f, 0.76f, 0.92f)
+                2 -> setNebulaColor(i, 0.54f, 0.46f, 1.00f)
+                3 -> setNebulaColor(i, 0.44f, 0.70f, 1.00f)
+                else -> setNebulaColor(i, 0.66f, 0.78f, 1.00f)
+            }
+            else -> when (random.nextInt(5)) {
+                0 -> setNebulaColor(i, 0.40f, 0.48f, 1.00f)
+                1 -> setNebulaColor(i, 0.80f, 0.38f, 1.00f)
+                2 -> setNebulaColor(i, 1.00f, 0.44f, 0.30f)
+                3 -> setNebulaColor(i, 0.32f, 0.95f, 0.88f)
+                else -> setNebulaColor(i, 0.82f, 0.66f, 1.00f)
+            }
+        }
+    }
+
+    private fun setCometColor(i: Int) {
+        when (config.palette) {
+            StarfieldPrefs.PALETTE_AURORA -> {
+                cometR[i] = 0.56f
+                cometG[i] = 1.00f
+                cometB[i] = 0.86f
+            }
+            StarfieldPrefs.PALETTE_MAGENTA -> {
+                cometR[i] = 1.00f
+                cometG[i] = 0.62f
+                cometB[i] = 0.92f
+            }
+            StarfieldPrefs.PALETTE_DEEP_SPACE -> {
+                cometR[i] = 0.62f
+                cometG[i] = 0.78f
+                cometB[i] = 1.00f
+            }
+            else -> {
+                cometR[i] = 0.78f
+                cometG[i] = 0.88f
+                cometB[i] = 1.00f
+            }
+        }
     }
 
     private fun randomStarSpawnScreenPosition(): Pair<Float, Float> {
@@ -1260,6 +1429,60 @@ class GlStarfieldRenderer(private val context: Context) {
     private fun smooth01(value: Float): Float {
         val t = value.coerceIn(0f, 1f)
         return t * t * (3f - 2f * t)
+    }
+
+    private fun backgroundClearColor(): FloatArray {
+        when (config.palette) {
+            StarfieldPrefs.PALETTE_AURORA -> {
+                clearColorScratch[0] = 0.001f
+                clearColorScratch[1] = 0.011f
+                clearColorScratch[2] = 0.014f
+            }
+            StarfieldPrefs.PALETTE_MAGENTA -> {
+                clearColorScratch[0] = 0.010f
+                clearColorScratch[1] = 0.003f
+                clearColorScratch[2] = 0.014f
+            }
+            StarfieldPrefs.PALETTE_DEEP_SPACE -> {
+                clearColorScratch[0] = 0.000f
+                clearColorScratch[1] = 0.004f
+                clearColorScratch[2] = 0.015f
+            }
+            else -> {
+                clearColorScratch[0] = 0.002f
+                clearColorScratch[1] = 0.004f
+                clearColorScratch[2] = 0.010f
+            }
+        }
+        return clearColorScratch
+    }
+
+    private fun visualVignette(x: Float, y: Float): Float {
+        if (!config.vignetteEnabled) return 1f
+        val dist = sqrt(x * x + y * y)
+        return (1f - smooth01(((dist - 0.58f) / 0.82f).coerceIn(0f, 1f)) * 0.34f).coerceIn(0.62f, 1f)
+    }
+
+    private fun adjustedStarR(value: Float, temperature: Float): Float {
+        val warm = temperature.coerceAtLeast(0f)
+        val cool = (-temperature).coerceAtLeast(0f)
+        return (value * (1f + warm * 0.18f - cool * 0.04f)).coerceIn(0f, 1f)
+    }
+
+    private fun adjustedStarG(value: Float, temperature: Float): Float {
+        val warm = temperature.coerceAtLeast(0f)
+        val cool = (-temperature).coerceAtLeast(0f)
+        return (value * (1f + warm * 0.05f + cool * 0.03f)).coerceIn(0f, 1f)
+    }
+
+    private fun adjustedStarB(value: Float, temperature: Float): Float {
+        val warm = temperature.coerceAtLeast(0f)
+        val cool = (-temperature).coerceAtLeast(0f)
+        return (value * (1f - warm * 0.10f + cool * 0.20f)).coerceIn(0f, 1f)
+    }
+
+    private fun intensifiedColor(value: Float, intensity: Float): Float {
+        return (0.52f + (value - 0.52f) * intensity).coerceIn(0f, 1f)
     }
 
     private fun createNoiseTexture(): Int {

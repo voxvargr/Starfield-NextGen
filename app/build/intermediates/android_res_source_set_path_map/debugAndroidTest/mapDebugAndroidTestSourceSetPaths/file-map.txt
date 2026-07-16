@@ -1,5 +1,0 @@
-com.starfieldwallpaper.app.test.app-updated_navigation_xml-0 E:\Starfield-NextGen\app\build\generated\updated_navigation_xml\debugAndroidTest
-com.starfieldwallpaper.app.test.app-packageDebugAndroidTestResources-1 E:\Starfield-NextGen\app\build\intermediates\incremental\debugAndroidTest\packageDebugAndroidTestResources\merged.dir
-com.starfieldwallpaper.app.test.app-packageDebugAndroidTestResources-2 E:\Starfield-NextGen\app\build\intermediates\incremental\debugAndroidTest\packageDebugAndroidTestResources\stripped.dir
-com.starfieldwallpaper.app.test.app-debugAndroidTest-3 E:\Starfield-NextGen\app\build\intermediates\merged_res\debugAndroidTest\mergeDebugAndroidTestResources
-gradleHome-0 C:\Users\Wolfheart_Desktop\.gradle
