@@ -1,6 +1,7 @@
 package com.sundek.starfieldnextgen.settings
 
 import android.app.Activity
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
@@ -212,13 +213,54 @@ class WallpaperSettingsActivity : Activity() {
             text = label
             isAllCaps = false
             isCheckable = true
-            setTextColor(Color.WHITE)
+            backgroundTintList = toggleBackgroundTint()
+            setTextColor(toggleTextTint())
+            strokeColor = toggleStrokeTint()
+            strokeWidth = dp(1)
         }
-        group.addView(button, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
+        val width = if (group.orientation == LinearLayout.HORIZONTAL) 0 else ViewGroup.LayoutParams.MATCH_PARENT
+        val weight = if (group.orientation == LinearLayout.HORIZONTAL) 1f else 0f
+        group.addView(button, LinearLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT, weight))
         if (checked) group.check(id)
+    }
+
+    private fun toggleBackgroundTint(): ColorStateList {
+        return ColorStateList(
+            arrayOf(
+                intArrayOf(android.R.attr.state_checked),
+                intArrayOf()
+            ),
+            intArrayOf(
+                Color.rgb(125, 156, 238),
+                Color.rgb(24, 32, 51)
+            )
+        )
+    }
+
+    private fun toggleTextTint(): ColorStateList {
+        return ColorStateList(
+            arrayOf(
+                intArrayOf(android.R.attr.state_checked),
+                intArrayOf()
+            ),
+            intArrayOf(
+                Color.WHITE,
+                Color.rgb(214, 224, 248)
+            )
+        )
+    }
+
+    private fun toggleStrokeTint(): ColorStateList {
+        return ColorStateList(
+            arrayOf(
+                intArrayOf(android.R.attr.state_checked),
+                intArrayOf()
+            ),
+            intArrayOf(
+                Color.rgb(178, 199, 255),
+                Color.rgb(48, 60, 88)
+            )
+        )
     }
 
     private fun intSlider(
@@ -321,6 +363,7 @@ class WallpaperSettingsActivity : Activity() {
             .putInt(StarfieldPrefs.KEY_BLACK_HOLE_CHANCE, 18)
             .putBoolean(StarfieldPrefs.KEY_BLACK_HOLES, true)
             .putBoolean(StarfieldPrefs.KEY_GLOW, true)
+            .putString(StarfieldPrefs.KEY_POWER_SAVE_BEHAVIOR, StarfieldPrefs.POWER_SAVE_IGNORE)
             .apply()
     }
 
@@ -335,6 +378,7 @@ class WallpaperSettingsActivity : Activity() {
             .putInt(StarfieldPrefs.KEY_BLACK_HOLE_CHANCE, 28)
             .putBoolean(StarfieldPrefs.KEY_BLACK_HOLES, true)
             .putBoolean(StarfieldPrefs.KEY_GLOW, true)
+            .putString(StarfieldPrefs.KEY_POWER_SAVE_BEHAVIOR, StarfieldPrefs.POWER_SAVE_IGNORE)
             .apply()
     }
 

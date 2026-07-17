@@ -5,11 +5,13 @@ import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.Color
 import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -18,6 +20,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.google.android.material.button.MaterialButton
 import com.sundek.starfieldnextgen.render.GlStarfieldRenderer
+import com.sundek.starfieldnextgen.settings.StarfieldPrefs
 import com.sundek.starfieldnextgen.settings.WallpaperSettingsActivity
 import com.sundek.starfieldnextgen.wallpaper.StarfieldWallpaperService
 import javax.microedition.khronos.egl.EGLConfig
@@ -127,14 +130,18 @@ class MainActivity : Activity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    private class StarfieldPreviewView(context: Context) : GLSurfaceView(context) {
+    private class StarfieldPreviewView(context: Context) : GLSurfaceView(context),
+        SharedPreferences.OnSharedPreferenceChangeListener {
         private val handler = Handler(Looper.getMainLooper())
+        private val prefs = StarfieldPrefs.prefs(context.applicationContext)
+        private val powerManager = context.applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager
         private var active = false
+        private var prefsRegistered = false
         private val frameTick = object : Runnable {
             override fun run() {
                 if (!active) return
                 requestRender()
-                handler.postDelayed(this, 66L)
+                handler.postDelayed(this, frameDelayMs())
             }
         }
 
@@ -147,22 +154,33 @@ class MainActivity : Activity() {
 
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
+            registerPrefsListener()
             startTicker()
         }
 
         override fun onDetachedFromWindow() {
             stopTicker()
+            unregisterPrefsListener()
             super.onDetachedFromWindow()
         }
 
         override fun onResume() {
             super.onResume()
+            registerPrefsListener()
             startTicker()
         }
 
         override fun onPause() {
             stopTicker()
+            unregisterPrefsListener()
             super.onPause()
+        }
+
+        override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
+            if (key == StarfieldPrefs.KEY_TARGET_FPS || key == StarfieldPrefs.KEY_POWER_SAVE_BEHAVIOR) {
+                restartTicker()
+                requestRender()
+            }
         }
 
         private fun startTicker() {
@@ -174,6 +192,29 @@ class MainActivity : Activity() {
         private fun stopTicker() {
             active = false
             handler.removeCallbacks(frameTick)
+        }
+
+        private fun restartTicker() {
+            if (!active) return
+            handler.removeCallbacks(frameTick)
+            handler.post(frameTick)
+        }
+
+        private fun registerPrefsListener() {
+            if (prefsRegistered) return
+            prefs.registerOnSharedPreferenceChangeListener(this)
+            prefsRegistered = true
+        }
+
+        private fun unregisterPrefsListener() {
+            if (!prefsRegistered) return
+            prefs.unregisterOnSharedPreferenceChangeListener(this)
+            prefsRegistered = false
+        }
+
+        private fun frameDelayMs(): Long {
+            val fps = StarfieldPrefs.effectiveFps(prefs, powerManager.isPowerSaveMode).coerceIn(1, 120)
+            return ((1_000L + fps - 1L) / fps).coerceAtLeast(8L)
         }
     }
 
