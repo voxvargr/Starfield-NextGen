@@ -26,12 +26,16 @@ class GlStarfieldRenderer(private val context: Context) {
         const val LINE_FLOATS = 6
         const val QUAD_FLOATS = 8
         const val MAX_PLANETS_PER_SYSTEM = 4
+        const val MAX_FLYBY_SYSTEMS = 56
+        const val MAX_FLYBY_PLANETS = 5
+        const val FLYBY_ORBIT_SEGMENTS = 18
         const val MAX_NEBULAS = 20
         const val MAX_DUST = 3200
         const val MAX_CLUSTERS = 6
         const val MAX_BLACK_HOLES = 1
         const val MAX_COMETS = 4
         const val NEBULA_LOBES = 6
+        const val BLACK_HOLE_STARTUP_DELAY_SECONDS = 3.5f
 
         const val TYPE_WARM_WHITE = 0
         const val TYPE_YELLOW_ORANGE = 1
@@ -70,6 +74,80 @@ class GlStarfieldRenderer(private val context: Context) {
                 float alpha = (core * 0.86 + glow * 0.46) * v_Color.a;
                 if (alpha < 0.008) discard;
                 vec3 color = v_Color.rgb * (0.72 + glow * 0.68);
+                gl_FragColor = vec4(color, alpha);
+            }
+        """
+
+        const val BACKDROP_VERTEX_SHADER = """
+            attribute vec2 a_Position;
+            varying vec2 v_Uv;
+            void main() {
+                v_Uv = a_Position * 0.5 + vec2(0.5);
+                gl_Position = vec4(a_Position, 0.0, 1.0);
+            }
+        """
+
+        const val BACKDROP_FRAGMENT_SHADER = """
+            #ifdef GL_FRAGMENT_PRECISION_HIGH
+            precision highp float;
+            #else
+            precision mediump float;
+            #endif
+
+            uniform float u_Time;
+            uniform float u_Aspect;
+            uniform float u_Galaxy;
+            uniform float u_Density;
+            uniform float u_Palette;
+            varying vec2 v_Uv;
+
+            float hash(vec2 p) {
+                p = fract(p * vec2(123.34, 456.21));
+                p += dot(p, p + 45.32);
+                return fract(p.x * p.y);
+            }
+
+            float cellStar(vec2 uv, float scale, float speed, float threshold, float radius) {
+                vec2 p = uv * scale + vec2(u_Time * speed, -u_Time * speed * 0.31);
+                vec2 cell = floor(p);
+                vec2 f = fract(p) - vec2(0.5);
+                float rnd = hash(cell);
+                float star = smoothstep(radius, 0.0, length(f));
+                float gate = step(threshold, rnd);
+                float twinkle = 0.72 + 0.28 * sin(u_Time * (0.7 + rnd * 2.8) + rnd * 6.2831);
+                return star * gate * twinkle * (0.35 + hash(cell + 19.7) * 0.65);
+            }
+
+            void main() {
+                vec2 uv = v_Uv * 2.0 - vec2(1.0);
+                uv.x *= u_Aspect;
+
+                float bandAngle = -0.24;
+                float c = cos(bandAngle);
+                float s = sin(bandAngle);
+                vec2 bandUv = vec2(uv.x * c - uv.y * s, uv.x * s + uv.y * c);
+                float band = exp(-abs(bandUv.y) * (4.1 - u_Galaxy * 1.4));
+                float coreBand = exp(-abs(bandUv.y) * 12.0) * 0.34;
+                float cluster = exp(-length((uv - vec2(-0.20, 0.09)) * vec2(0.82, 1.35)) * 1.9);
+
+                vec3 natural = vec3(0.42, 0.52, 0.88);
+                vec3 aurora = vec3(0.22, 0.85, 0.76);
+                vec3 magenta = vec3(0.88, 0.30, 0.78);
+                vec3 deep = vec3(0.30, 0.46, 1.00);
+                vec3 bandColor = natural;
+                if (u_Palette > 0.5 && u_Palette < 1.5) bandColor = aurora;
+                else if (u_Palette > 1.5 && u_Palette < 2.5) bandColor = magenta;
+                else if (u_Palette > 2.5) bandColor = deep;
+
+                vec2 drifted = uv + vec2(u_Time * 0.008, -u_Time * 0.004);
+                float tiny = cellStar(drifted, 72.0, 0.010, 0.972 - u_Density * 0.020, 0.045);
+                float fine = cellStar(drifted + vec2(7.1, 3.6), 128.0, 0.017, 0.984 - u_Density * 0.014, 0.038);
+                float dust = cellStar(drifted + vec2(2.7, 9.4), 38.0, 0.006, 0.955 - u_Galaxy * 0.026, 0.050);
+
+                float field = tiny * 0.20 + fine * 0.13 + dust * (0.05 + band * 0.13);
+                float nebularGlow = (band * 0.030 + coreBand * 0.036 + cluster * 0.020) * (0.55 + u_Galaxy * 0.65);
+                vec3 color = bandColor * nebularGlow + vec3(0.70, 0.78, 1.0) * field;
+                float alpha = clamp(nebularGlow + field, 0.0, 0.34);
                 gl_FragColor = vec4(color, alpha);
             }
         """
@@ -154,13 +232,14 @@ class GlStarfieldRenderer(private val context: Context) {
         """
     }
 
-    private val random = Random(293847L)
+    private val random = Random()
     private var config: StarfieldConfig = StarfieldPrefs.read(context)
     private var width = 1
     private var height = 1
     private var aspect = 1f
     private var initialized = false
     private var animationTimeSeconds = 0f
+    private var rendererAgeSeconds = 0f
 
     private val maxStars = StarfieldPrefs.MAX_STAR_COUNT
     private val starX = FloatArray(maxStars)
@@ -202,6 +281,28 @@ class GlStarfieldRenderer(private val context: Context) {
     private val planetR = FloatArray(maxStars * MAX_PLANETS_PER_SYSTEM)
     private val planetG = FloatArray(maxStars * MAX_PLANETS_PER_SYSTEM)
     private val planetB = FloatArray(maxStars * MAX_PLANETS_PER_SYSTEM)
+
+    private val flybyX = FloatArray(MAX_FLYBY_SYSTEMS)
+    private val flybyY = FloatArray(MAX_FLYBY_SYSTEMS)
+    private val flybyZ = FloatArray(MAX_FLYBY_SYSTEMS)
+    private val flybySpeed = FloatArray(MAX_FLYBY_SYSTEMS)
+    private val flybyDriftX = FloatArray(MAX_FLYBY_SYSTEMS)
+    private val flybyDriftY = FloatArray(MAX_FLYBY_SYSTEMS)
+    private val flybyBaseSize = FloatArray(MAX_FLYBY_SYSTEMS)
+    private val flybyR = FloatArray(MAX_FLYBY_SYSTEMS)
+    private val flybyG = FloatArray(MAX_FLYBY_SYSTEMS)
+    private val flybyB = FloatArray(MAX_FLYBY_SYSTEMS)
+    private val flybyLuminosity = FloatArray(MAX_FLYBY_SYSTEMS)
+    private val flybySpawnFade = FloatArray(MAX_FLYBY_SYSTEMS)
+    private val flybyPlanetCount = IntArray(MAX_FLYBY_SYSTEMS)
+    private val flybyPlanetOrbit = FloatArray(MAX_FLYBY_SYSTEMS * MAX_FLYBY_PLANETS)
+    private val flybyPlanetPhase = FloatArray(MAX_FLYBY_SYSTEMS * MAX_FLYBY_PLANETS)
+    private val flybyPlanetSpeed = FloatArray(MAX_FLYBY_SYSTEMS * MAX_FLYBY_PLANETS)
+    private val flybyPlanetSize = FloatArray(MAX_FLYBY_SYSTEMS * MAX_FLYBY_PLANETS)
+    private val flybyPlanetTilt = FloatArray(MAX_FLYBY_SYSTEMS * MAX_FLYBY_PLANETS)
+    private val flybyPlanetR = FloatArray(MAX_FLYBY_SYSTEMS * MAX_FLYBY_PLANETS)
+    private val flybyPlanetG = FloatArray(MAX_FLYBY_SYSTEMS * MAX_FLYBY_PLANETS)
+    private val flybyPlanetB = FloatArray(MAX_FLYBY_SYSTEMS * MAX_FLYBY_PLANETS)
 
     private val nebulaX = FloatArray(MAX_NEBULAS)
     private val nebulaY = FloatArray(MAX_NEBULAS)
@@ -266,18 +367,40 @@ class GlStarfieldRenderer(private val context: Context) {
 
     private val starBuffer = newFloatBuffer(maxStars * 3 * POINT_FLOATS)
     private val planetBuffer = newFloatBuffer(maxStars * MAX_PLANETS_PER_SYSTEM * POINT_FLOATS)
+    private val flybyStarBuffer = newFloatBuffer(MAX_FLYBY_SYSTEMS * POINT_FLOATS)
+    private val flybyPlanetBuffer = newFloatBuffer(MAX_FLYBY_SYSTEMS * MAX_FLYBY_PLANETS * POINT_FLOATS)
+    private val flybyOrbitBuffer = newFloatBuffer(MAX_FLYBY_SYSTEMS * MAX_FLYBY_PLANETS * FLYBY_ORBIT_SEGMENTS * 2 * LINE_FLOATS)
     private val dustBuffer = newFloatBuffer(MAX_DUST * POINT_FLOATS)
     private val lineBuffer = newFloatBuffer(maxStars * 2 * LINE_FLOATS)
     private val nebulaBuffer = newFloatBuffer(MAX_NEBULAS * NEBULA_LOBES * 6 * QUAD_FLOATS)
     private val blackHoleCoreBuffer = newFloatBuffer(MAX_BLACK_HOLES * 2 * POINT_FLOATS)
     private val blackHoleDiskBuffer = newFloatBuffer(MAX_BLACK_HOLES * 40 * POINT_FLOATS)
+    private val backdropBuffer = newFloatBuffer(8).apply {
+        put(-1f)
+        put(-1f)
+        put(1f)
+        put(-1f)
+        put(-1f)
+        put(1f)
+        put(1f)
+        put(1f)
+        position(0)
+    }
     private val lensingScratch = FloatArray(3)
     private val clearColorScratch = FloatArray(3)
 
+    private var backdropProgram = 0
     private var starProgram = 0
     private var lineProgram = 0
     private var nebulaProgram = 0
     private var nebulaTexture = 0
+
+    private var backdropPositionHandle = 0
+    private var backdropTimeHandle = 0
+    private var backdropAspectHandle = 0
+    private var backdropGalaxyHandle = 0
+    private var backdropDensityHandle = 0
+    private var backdropPaletteHandle = 0
 
     private var starPositionHandle = 0
     private var starPointSizeHandle = 0
@@ -294,9 +417,17 @@ class GlStarfieldRenderer(private val context: Context) {
 
     fun init() {
         if (initialized) return
+        backdropProgram = createProgram(BACKDROP_VERTEX_SHADER, BACKDROP_FRAGMENT_SHADER)
         starProgram = createProgram(STAR_VERTEX_SHADER, STAR_FRAGMENT_SHADER)
         lineProgram = createProgram(LINE_VERTEX_SHADER, LINE_FRAGMENT_SHADER)
         nebulaProgram = createProgram(NEBULA_VERTEX_SHADER, NEBULA_FRAGMENT_SHADER)
+
+        backdropPositionHandle = GLES20.glGetAttribLocation(backdropProgram, "a_Position")
+        backdropTimeHandle = GLES20.glGetUniformLocation(backdropProgram, "u_Time")
+        backdropAspectHandle = GLES20.glGetUniformLocation(backdropProgram, "u_Aspect")
+        backdropGalaxyHandle = GLES20.glGetUniformLocation(backdropProgram, "u_Galaxy")
+        backdropDensityHandle = GLES20.glGetUniformLocation(backdropProgram, "u_Density")
+        backdropPaletteHandle = GLES20.glGetUniformLocation(backdropProgram, "u_Palette")
 
         starPositionHandle = GLES20.glGetAttribLocation(starProgram, "a_Position")
         starPointSizeHandle = GLES20.glGetAttribLocation(starProgram, "a_PointSize")
@@ -316,8 +447,10 @@ class GlStarfieldRenderer(private val context: Context) {
         GLES20.glDisable(GLES20.GL_CULL_FACE)
         GLES20.glEnable(GLES20.GL_BLEND)
 
+        rendererAgeSeconds = 0f
         resetClusters()
         for (i in 0 until maxStars) resetStar(i, randomDepth = true)
+        for (i in 0 until MAX_FLYBY_SYSTEMS) resetFlybySystem(i, randomDepth = true)
         for (i in 0 until MAX_DUST) resetDust(i, randomDepth = true)
         for (i in 0 until MAX_NEBULAS) resetNebula(i, randomDepth = true)
         for (i in 0 until MAX_BLACK_HOLES) resetBlackHole(i, randomDepth = true)
@@ -344,6 +477,7 @@ class GlStarfieldRenderer(private val context: Context) {
         if (config.palette != previous.palette) {
             for (i in 0 until MAX_NEBULAS) resetNebula(i, randomDepth = true)
             for (i in 0 until MAX_COMETS) resetComet(i, randomDepth = true)
+            for (i in 0 until MAX_FLYBY_SYSTEMS) resetFlybySystem(i, randomDepth = true)
         }
         if (config.cometFrequency > 0.001f && previous.cometFrequency <= 0.001f) {
             for (i in 0 until MAX_COMETS) resetComet(i, randomDepth = true)
@@ -353,6 +487,7 @@ class GlStarfieldRenderer(private val context: Context) {
     fun draw(dtSeconds: Float, timeSeconds: Float) {
         if (!initialized) init()
         val dt = dtSeconds.coerceIn(0.001f, 0.05f)
+        rendererAgeSeconds = (rendererAgeSeconds + dt).coerceAtMost(60f)
 
         GLES20.glViewport(0, 0, width, height)
         val clear = backgroundClearColor()
@@ -366,23 +501,178 @@ class GlStarfieldRenderer(private val context: Context) {
         // as solid colored squares instead of soft masked clouds.
         if (animationTimeSeconds > 240f) animationTimeSeconds -= 240f
 
+        drawBackdrop(animationTimeSeconds)
         drawNebulas(dt, animationTimeSeconds)
         drawBlackHoles(dt, animationTimeSeconds)
         drawDust(dt)
         drawComets(dt)
         drawStarsAndPlanets(dt, animationTimeSeconds)
+        drawFlybySystems(dt, animationTimeSeconds)
     }
 
     fun release() {
+        if (backdropProgram != 0) GLES20.glDeleteProgram(backdropProgram)
         if (starProgram != 0) GLES20.glDeleteProgram(starProgram)
         if (lineProgram != 0) GLES20.glDeleteProgram(lineProgram)
         if (nebulaProgram != 0) GLES20.glDeleteProgram(nebulaProgram)
         if (nebulaTexture != 0) GLES20.glDeleteTextures(1, intArrayOf(nebulaTexture), 0)
+        backdropProgram = 0
         starProgram = 0
         lineProgram = 0
         nebulaProgram = 0
         nebulaTexture = 0
         initialized = false
+    }
+
+    private fun drawBackdrop(timeSeconds: Float) {
+        if (backdropProgram == 0) return
+        GLES20.glUseProgram(backdropProgram)
+        GLES20.glUniform1f(backdropTimeHandle, wrapPositive(timeSeconds, 240f))
+        GLES20.glUniform1f(backdropAspectHandle, aspect)
+        GLES20.glUniform1f(backdropGalaxyHandle, config.galacticPlaneStrength.coerceIn(0f, 1f))
+        GLES20.glUniform1f(backdropDensityHandle, (config.starCount.toFloat() / maxStars.toFloat()).coerceIn(0.10f, 1.0f))
+        GLES20.glUniform1f(backdropPaletteHandle, config.palette.toFloat())
+
+        backdropBuffer.position(0)
+        GLES20.glVertexAttribPointer(backdropPositionHandle, 2, GLES20.GL_FLOAT, false, 2 * FLOAT_SIZE_BYTES, backdropBuffer)
+        GLES20.glEnableVertexAttribArray(backdropPositionHandle)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glDisableVertexAttribArray(backdropPositionHandle)
+        backdropBuffer.position(0)
+    }
+
+    private fun drawFlybySystems(dt: Float, timeSeconds: Float) {
+        val count = activeFlybySystemCount()
+        if (count <= 0) return
+
+        flybyStarBuffer.clear()
+        flybyPlanetBuffer.clear()
+        flybyOrbitBuffer.clear()
+        var starVertexCount = 0
+        var planetVertexCount = 0
+        var orbitVertexCount = 0
+        val wrappedTime = wrapPositive(timeSeconds, 240f)
+        val pxToNdcX = 2f / width.toFloat()
+        val pxToNdcY = 2f / height.toFloat()
+        val starTemperature = config.starTemperature.coerceIn(-1f, 1f)
+
+        for (i in 0 until count) {
+            flybyZ[i] -= config.flightSpeed * flybySpeed[i] * dt * 0.74f
+            flybyX[i] += flybyDriftX[i] * config.flightSpeed * dt * 0.20f
+            flybyY[i] += flybyDriftY[i] * config.flightSpeed * dt * 0.20f
+
+            val exitZ = 0.020f
+            if (flybyZ[i] <= exitZ) {
+                resetFlybySystem(i, randomDepth = false)
+                continue
+            }
+            val projectionZ = flybyZ[i]
+            val rawX = projectX(flybyX[i], projectionZ)
+            val rawY = projectY(flybyY[i], projectionZ)
+
+            flybySpawnFade[i] = (flybySpawnFade[i] + dt * 0.62f).coerceAtMost(1f)
+            val spawnFade = smooth01(flybySpawnFade[i])
+            val approach = smooth01(((1.95f - projectionZ) / 1.70f).coerceIn(0f, 1f))
+            val close = smooth01(((0.66f - projectionZ) / 0.58f).coerceIn(0f, 1f))
+            val passFade = smooth01(((flybyZ[i] - exitZ) / 0.050f).coerceIn(0f, 1f))
+            val scale = 1.0f / sqrt(projectionZ + 0.15f)
+            val glowMultiplier = if (config.glowEnabled) 1.16f else 0.92f
+            val pointSize = (flybyBaseSize[i] * (2.2f + scale * 8.2f) * glowMultiplier).coerceIn(1.0f, 44.0f)
+            val orbitCullPx = pointSize * (1.28f + (MAX_FLYBY_PLANETS - 1) * 0.48f) * (0.95f + close * 0.80f)
+            val xCullMargin = 0.60f + orbitCullPx * pxToNdcX
+            val yCullMargin = 0.60f + orbitCullPx * pxToNdcY
+            if (rawX < -1.22f - xCullMargin || rawX > 1.22f + xCullMargin || rawY < -1.22f - yCullMargin || rawY > 1.22f + yCullMargin) {
+                continue
+            }
+
+            var alpha = flybyLuminosity[i] * (0.20f + approach * 0.82f) * spawnFade * passFade
+            val lensedStar = applyBlackHoleLensing(rawX, rawY, alpha)
+            val projectedX = lensedStar[0]
+            val projectedY = lensedStar[1]
+            alpha = (lensedStar[2] * visualVignette(projectedX, projectedY)).coerceIn(0f, 1.22f)
+            if (alpha > 0.006f) {
+                putPoint(
+                    flybyStarBuffer,
+                    projectedX,
+                    projectedY,
+                    pointSize,
+                    adjustedStarR(flybyR[i], starTemperature),
+                    adjustedStarG(flybyG[i], starTemperature),
+                    adjustedStarB(flybyB[i], starTemperature),
+                    alpha
+                )
+                starVertexCount++
+            }
+
+            if (close <= 0.035f || passFade <= 0.004f) continue
+            val planetVisibility = close.pow(1.25f)
+            val minPlanetBrightness = min(config.planetMinBrightness, config.planetMaxBrightness).coerceIn(0f, 2.0f)
+            val maxPlanetBrightness = max(config.planetMinBrightness, config.planetMaxBrightness).coerceIn(0.05f, 2.0f)
+            val planetBrightness = minPlanetBrightness + (maxPlanetBrightness - minPlanetBrightness) * planetVisibility
+            val pCount = flybyPlanetCount[i]
+            for (p in 0 until pCount) {
+                val index = i * MAX_FLYBY_PLANETS + p
+                val orbitPx = pointSize * flybyPlanetOrbit[index] * (0.95f + planetVisibility * 0.80f)
+                val orbitTilt = flybyPlanetTilt[index]
+                val angle = flybyPlanetPhase[index] + wrappedTime * flybyPlanetSpeed[index]
+                val planetX = projectedX + cos(angle) * orbitPx * pxToNdcX
+                val planetY = projectedY + sin(angle) * orbitTilt * orbitPx * pxToNdcY
+                val planetSize = (pointSize * flybyPlanetSize[index] * (0.46f + planetVisibility * 0.54f)).coerceIn(0.50f, max(0.78f, pointSize * 0.25f))
+                var planetAlpha = (planetVisibility * planetVisibility * planetBrightness * flybyLuminosity[i] * 0.74f * passFade)
+                    .coerceIn(0f, 0.92f)
+                val litR = (flybyPlanetR[index] * 0.80f + flybyR[i] * 0.20f).coerceIn(0f, 1f)
+                val litG = (flybyPlanetG[index] * 0.80f + flybyG[i] * 0.20f).coerceIn(0f, 1f)
+                val litB = (flybyPlanetB[index] * 0.80f + flybyB[i] * 0.20f).coerceIn(0f, 1f)
+                val lensedPlanet = applyBlackHoleLensing(planetX, planetY, planetAlpha)
+                val finalPlanetX = lensedPlanet[0]
+                val finalPlanetY = lensedPlanet[1]
+                planetAlpha = lensedPlanet[2] * visualVignette(finalPlanetX, finalPlanetY)
+                if (finalPlanetX > -1.22f && finalPlanetX < 1.22f && finalPlanetY > -1.22f && finalPlanetY < 1.22f && planetSize < pointSize) {
+                    putPoint(flybyPlanetBuffer, finalPlanetX, finalPlanetY, planetSize, litR, litG, litB, planetAlpha)
+                    planetVertexCount++
+                }
+
+                if (config.orbitLinesEnabled && planetVisibility > 0.22f && orbitVertexCount + FLYBY_ORBIT_SEGMENTS * 2 <= MAX_FLYBY_SYSTEMS * MAX_FLYBY_PLANETS * FLYBY_ORBIT_SEGMENTS * 2) {
+                    orbitVertexCount += putOrbitEllipse(
+                        flybyOrbitBuffer,
+                        projectedX,
+                        projectedY,
+                        orbitPx,
+                        orbitPx * orbitTilt,
+                        litR,
+                        litG,
+                        litB,
+                        (planetAlpha * 0.14f).coerceIn(0f, 0.18f),
+                        pxToNdcX,
+                        pxToNdcY
+                    )
+                }
+            }
+        }
+
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
+        if (orbitVertexCount > 0) {
+            flybyOrbitBuffer.flip()
+            drawLineBuffer(flybyOrbitBuffer, orbitVertexCount)
+        }
+        if (starVertexCount > 0) {
+            flybyStarBuffer.flip()
+            drawPointBuffer(flybyStarBuffer, starVertexCount)
+        }
+        if (planetVertexCount > 0) {
+            flybyPlanetBuffer.flip()
+            drawPointBuffer(flybyPlanetBuffer, planetVertexCount)
+        }
+    }
+
+    private fun activeFlybySystemCount(): Int {
+        val density = (config.starCount.toFloat() / maxStars.toFloat()).coerceIn(0f, 1f)
+        val systemTraffic = config.systemChance.coerceIn(0f, 0.35f)
+        val clusterTraffic = config.clusterAmount.coerceIn(0f, 1f)
+        return (8f + density * 28f + systemTraffic * 70f + clusterTraffic * 8f)
+            .toInt()
+            .coerceIn(10, MAX_FLYBY_SYSTEMS)
     }
 
     private fun drawStarsAndPlanets(dt: Float, timeSeconds: Float) {
@@ -660,7 +950,7 @@ class GlStarfieldRenderer(private val context: Context) {
         var diskCount = 0
 
         for (i in 0 until MAX_BLACK_HOLES) {
-            val travel = config.flightSpeed * blackHoleSpeed[i] * dt * 0.42f
+            val travel = config.flightSpeed * blackHoleSpeed[i] * dt * 0.72f
             blackHoleZ[i] -= travel
             blackHoleX[i] += blackHoleDriftX[i] * config.flightSpeed * dt * 0.12f
             blackHoleY[i] += blackHoleDriftY[i] * config.flightSpeed * dt * 0.12f
@@ -668,28 +958,47 @@ class GlStarfieldRenderer(private val context: Context) {
 
             val projectedX = projectX(blackHoleX[i], blackHoleZ[i])
             val projectedY = projectY(blackHoleY[i], blackHoleZ[i])
-            if (blackHoleZ[i] <= 0.05f || abs(projectedX) > 2.10f || abs(projectedY) > 2.10f) {
+            if (blackHoleZ[i] <= 0.10f || abs(projectedX) > 1.72f || abs(projectedY) > 1.72f) {
                 resetBlackHole(i, randomDepth = false)
                 continue
             }
             if (!blackHoleActive[i]) continue
+            if (rendererAgeSeconds < BLACK_HOLE_STARTUP_DELAY_SECONDS) {
+                if (blackHoleZ[i] < 1.35f) {
+                    resetBlackHole(i, randomDepth = false)
+                }
+                continue
+            }
 
             val coreRadiusNdc = blackHoleCoreRadiusNdc(i)
             val coreSizePx = (coreRadiusNdc * min(width, height).toFloat()).coerceIn(18f, 118f)
             val influence = blackHoleInfluenceRadiusNdc(i)
-            if (projectedX + influence < -1.28f || projectedX - influence > 1.28f || projectedY + influence < -1.28f || projectedY - influence > 1.28f) {
+            val coreVisibleMargin = coreRadiusNdc * 1.65f
+            val bodyVisible = projectedX + coreVisibleMargin >= -1.10f &&
+                projectedX - coreVisibleMargin <= 1.10f &&
+                projectedY + coreVisibleMargin >= -1.10f &&
+                projectedY - coreVisibleMargin <= 1.10f
+            if (!bodyVisible) {
+                if (abs(projectedX) > 1.32f || abs(projectedY) > 1.32f) {
+                    resetBlackHole(i, randomDepth = false)
+                }
+                continue
+            }
+            val edgeMeasure = max(abs(projectedX), abs(projectedY))
+            val edgeLensFade = (1f - smooth01(((edgeMeasure - 0.78f) / 0.34f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
+            if (edgeLensFade <= 0.04f) {
                 continue
             }
             blackHoleLensActive[i] = true
             blackHoleProjectedX[i] = projectedX
             blackHoleProjectedY[i] = projectedY
             blackHoleCoreRadius[i] = coreRadiusNdc
-            blackHoleInfluenceRadius[i] = influence
+            blackHoleInfluenceRadius[i] = influence * edgeLensFade
 
             // v0.17 used increasing radius by segment, which could look like a faint stray spiral.
             // This version uses compact elliptical rings, then draws the black core after the disk.
             val visibility = smooth01(((1.95f - blackHoleZ[i]) / 1.45f).coerceIn(0f, 1f))
-                .coerceAtLeast(0.22f)
+                .coerceAtLeast(0.22f) * edgeLensFade
             val diskRadiusPx = coreSizePx * 0.98f
             val diskHeightPx = diskRadiusPx * (0.18f + blackHoleTilt[i] * 0.20f)
             val segmentCount = 28
@@ -734,9 +1043,9 @@ class GlStarfieldRenderer(private val context: Context) {
             }
 
             // Outer shadow + event horizon. Drawn after disk so the center stays black.
-            putPoint(blackHoleCoreBuffer, projectedX, projectedY, coreSizePx * 1.35f, 0f, 0f, 0f, 0.46f)
+            putPoint(blackHoleCoreBuffer, projectedX, projectedY, coreSizePx * 1.35f, 0f, 0f, 0f, 0.46f * edgeLensFade)
             coreCount++
-            putPoint(blackHoleCoreBuffer, projectedX, projectedY, coreSizePx * 0.92f, 0f, 0f, 0f, 0.98f)
+            putPoint(blackHoleCoreBuffer, projectedX, projectedY, coreSizePx * 0.92f, 0f, 0f, 0f, 0.98f * edgeLensFade)
             coreCount++
         }
 
@@ -764,49 +1073,45 @@ class GlStarfieldRenderer(private val context: Context) {
         for (i in 0 until count) {
             val zStep = nebulaMotionSpeed * nebulaSpeed[i] * dt
             nebulaZ[i] -= zStep
-            nebulaX[i] += nebulaDriftX[i] * nebulaMotionSpeed * dt
-            nebulaY[i] += nebulaDriftY[i] * nebulaMotionSpeed * dt
+            val depthDriftScale = (nebulaZ[i] / 1.20f).coerceIn(0.18f, 1f)
+            nebulaX[i] += nebulaDriftX[i] * nebulaMotionSpeed * dt * depthDriftScale
+            nebulaY[i] += nebulaDriftY[i] * nebulaMotionSpeed * dt * depthDriftScale
             nebulaRot[i] = wrapAngle(nebulaRot[i] + nebulaSpin[i] * (0.11f + motion * 0.19f) * dt)
             nebulaUvX[i] = wrapPositive(nebulaUvX[i] + nebulaUvSpeedX[i] * (0.018f + motion * 0.036f) * dt, 32f)
             nebulaUvY[i] = wrapPositive(nebulaUvY[i] + nebulaUvSpeedY[i] * (0.018f + motion * 0.036f) * dt, 32f)
             nebulaSpawnFade[i] = (nebulaSpawnFade[i] + dt * (0.28f + motion * 0.20f)).coerceAtMost(1f)
 
-            if (nebulaZ[i] <= -0.22f) {
+            if (nebulaZ[i] <= 0.14f) {
                 resetNebula(i, randomDepth = false)
                 continue
             }
 
-            val displayZ = max(0.06f, nebulaZ[i])
+            val displayZ = nebulaZ[i]
             val projectedX = projectX(nebulaX[i], displayZ)
             val projectedY = projectY(nebulaY[i], displayZ)
 
             val distanceProgress = ((3.10f - displayZ) / 2.92f).coerceIn(0f, 1f)
             val farFade = smooth01(((3.18f - displayZ) / 0.96f).coerceIn(0f, 1f))
             val spawnFade = (0.22f + smooth01(nebulaSpawnFade[i]) * 0.78f).coerceIn(0f, 1f)
-            val nearFade = smooth01(((displayZ - 0.10f) / 0.46f).coerceIn(0f, 1f))
+            val nearFade = smooth01(((displayZ - 0.18f) / 0.48f).coerceIn(0f, 1f))
             val edgeMeasure = max(abs(projectedX), abs(projectedY))
-            val edgeFade = (1f - smooth01(((edgeMeasure - 1.16f) / 0.72f).coerceIn(0f, 1f))).coerceIn(0.10f, 1f)
+            val edgeFade = (1f - smooth01(((edgeMeasure - 1.10f) / 0.62f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
             val fullFade = spawnFade * farFade * nearFade * edgeFade
             if (fullFade <= 0.0015f) continue
 
-            val closeBoost = distanceProgress.pow(0.74f)
+            val closeBoost = distanceProgress.pow(0.74f) * nearFade
             val approachDiffuse = (1f - nearFade)
-            val softSize = (nebulaSize[i] / (displayZ * 0.72f)).coerceIn(0.10f, 2.70f) * (1.0f + approachDiffuse * 0.42f)
-            val alphaBase = (0.064f * config.nebulaBrightness * (0.64f + closeBoost * 1.54f) / displayZ.pow(0.08f) * fullFade).coerceIn(0.003f, 0.60f)
+            val softSize = (nebulaSize[i] / (displayZ * 0.84f)).coerceIn(0.08f, 1.72f) * (0.94f + approachDiffuse * 0.10f)
+            val alphaBase = (0.054f * config.nebulaBrightness * (0.70f + closeBoost * 1.22f) / displayZ.pow(0.08f) * fullFade).coerceIn(0.002f, 0.46f)
             if (alphaBase <= 0.0015f) continue
 
             val w = softSize
-            val h = softSize * (0.70f + 0.16f * sin(nebulaRot[i]))
-            if (displayZ < 0.18f) {
-                val overdrawMargin = 2.6f
-                if (projectedX + w * overdrawMargin < -1.60f || projectedX - w * overdrawMargin > 1.60f || projectedY + h * overdrawMargin < -1.60f || projectedY - h * overdrawMargin > 1.60f) {
-                    continue
-                }
-            } else if (projectedX + w * 1.55f < -1.32f || projectedX - w * 1.55f > 1.32f || projectedY + h * 1.55f < -1.32f || projectedY - h * 1.55f > 1.32f) {
+            val h = softSize * (0.64f + 0.14f * sin(nebulaRot[i]))
+            if (projectedX + w * 1.35f < -1.28f || projectedX - w * 1.35f > 1.28f || projectedY + h * 1.35f < -1.28f || projectedY - h * 1.35f > 1.28f) {
                 continue
             }
 
-            val uvScale = 0.66f + closeBoost * 1.18f
+            val uvScale = 0.74f + closeBoost * 0.62f
             val uBase = nebulaUvX[i] + timeSeconds * nebulaUvSpeedX[i] * 0.010f
             val vBase = nebulaUvY[i] + timeSeconds * nebulaUvSpeedY[i] * 0.010f
             val nebulaRed = intensifiedColor(nebulaR[i], paletteIntensity)
@@ -820,11 +1125,11 @@ class GlStarfieldRenderer(private val context: Context) {
             for (lobe in 1 until NEBULA_LOBES) {
                 val angle = nebulaRot[i] + lobe * 1.43f
                 val wobble = sin(nebulaRot[i] * 0.71f + lobe * 2.11f)
-                val offset = softSize * (0.12f + 0.058f * lobe) * (0.75f + closeBoost * 0.40f)
+                val offset = softSize * (0.10f + 0.045f * lobe) * (0.72f + closeBoost * 0.18f)
                 val lx = projectedX + cos(angle) * offset * 0.72f
                 val ly = projectedY + sin(angle * 1.17f) * offset * 0.48f
-                val lw = w * (0.30f + 0.055f * lobe) * (0.92f + closeBoost * 0.22f + approachDiffuse * 0.08f)
-                val lh = h * (0.26f + 0.045f * ((lobe + 2) % 4)) * (0.92f + closeBoost * 0.22f + approachDiffuse * 0.08f)
+                val lw = w * (0.30f + 0.055f * lobe) * (0.86f + closeBoost * 0.08f + approachDiffuse * 0.04f)
+                val lh = h * (0.26f + 0.045f * ((lobe + 2) % 4)) * (0.86f + closeBoost * 0.08f + approachDiffuse * 0.04f)
                 val tintWarm = if (lobe % 2 == 0) 1.06f else 0.92f
                 val tintCool = if (lobe % 3 == 0) 1.10f else 0.96f
                 val lr = (nebulaRed * tintWarm + wobble * 0.035f).coerceIn(0f, 1f)
@@ -923,7 +1228,7 @@ class GlStarfieldRenderer(private val context: Context) {
     }
 
     private fun blackHoleInfluenceRadiusNdc(i: Int): Float {
-        return (blackHoleCoreRadiusNdc(i) * 4.8f).coerceIn(0.12f, 0.46f)
+        return (blackHoleCoreRadiusNdc(i) * 3.4f).coerceIn(0.10f, 0.34f)
     }
 
     private fun drawPointBuffer(buffer: FloatBuffer, vertexCount: Int) {
@@ -975,7 +1280,7 @@ class GlStarfieldRenderer(private val context: Context) {
         val active = config.blackHolesEnabled && random.nextFloat() < (0.02f + chance * 0.65f)
         blackHoleActive[i] = active
         val z = if (active) {
-            if (randomDepth) randomRange(1.40f, 4.60f) else randomRange(3.10f, 5.40f)
+            if (randomDepth) randomRange(1.20f, 3.60f) else randomRange(2.20f, 4.20f)
         } else {
             if (randomDepth) randomRange(4.60f, 7.20f) else randomRange(5.20f, 8.20f)
         }
@@ -985,7 +1290,7 @@ class GlStarfieldRenderer(private val context: Context) {
         blackHoleX[i] = screenX * z * aspect * FIELD_OF_VIEW
         blackHoleY[i] = screenY * z * FIELD_OF_VIEW
         blackHoleSize[i] = if (active) randomRange(0.12f, 0.22f) else randomRange(0.10f, 0.18f)
-        blackHoleSpeed[i] = randomRange(0.24f, 0.58f)
+        blackHoleSpeed[i] = randomRange(0.42f, 0.88f)
         val driftAngle = randomRange(0f, (Math.PI * 2.0).toFloat())
         val driftAmount = randomRange(0.012f, 0.042f)
         blackHoleDriftX[i] = cos(driftAngle) * driftAmount
@@ -994,6 +1299,71 @@ class GlStarfieldRenderer(private val context: Context) {
         blackHoleRot[i] = randomRange(0f, (Math.PI * 2.0).toFloat())
         blackHoleTilt[i] = randomRange(0.25f, 0.95f)
         blackHoleDiskHue[i] = randomRange(0f, 1f)
+    }
+
+    private fun resetFlybySystem(i: Int, randomDepth: Boolean) {
+        val z = if (randomDepth) randomRange(0.46f, 3.75f) else randomRange(2.20f, 4.35f)
+        val bandAngle = -0.24f
+        val closeRoute = random.nextFloat() < 0.78f
+        val routeWidth = if (closeRoute) randomRange(0.10f, 0.42f) else randomRange(0.42f, 0.92f)
+        val along = centeredNoise() * routeWidth * (0.96f + config.galacticPlaneStrength * 0.36f)
+        val offset = centeredNoise() * routeWidth * (0.42f - config.galacticPlaneStrength * 0.12f).coerceIn(0.20f, 0.42f)
+        var screenX = along * cos(bandAngle) - offset * sin(bandAngle)
+        var screenY = along * sin(bandAngle) + offset * cos(bandAngle)
+        if (!closeRoute && random.nextFloat() < 0.35f) {
+            screenX = randomRange(-1.05f, 1.05f)
+            screenY = randomRange(-1.00f, 1.00f)
+        }
+        screenX = screenX.coerceIn(-1.12f, 1.12f)
+        screenY = screenY.coerceIn(-1.08f, 1.08f)
+
+        flybyZ[i] = z
+        flybyX[i] = screenX * z * aspect * FIELD_OF_VIEW
+        flybyY[i] = screenY * z * FIELD_OF_VIEW
+        flybySpeed[i] = randomRange(0.72f, 1.36f)
+        val driftAngle = randomRange(0f, (Math.PI * 2.0).toFloat())
+        val driftAmount = randomRange(0.008f, 0.044f)
+        flybyDriftX[i] = cos(driftAngle) * driftAmount
+        flybyDriftY[i] = sin(driftAngle) * driftAmount
+        flybyBaseSize[i] = weightedFlybySize()
+        flybySpawnFade[i] = if (randomDepth) randomRange(0.45f, 1.0f) else 0f
+        setFlybyStarColor(i)
+        flybyPlanetCount[i] = 2 + random.nextInt(MAX_FLYBY_PLANETS - 1)
+        resetFlybyPlanets(i)
+    }
+
+    private fun weightedFlybySize(): Float {
+        val roll = random.nextFloat()
+        return when {
+            roll < 0.58f -> randomRange(0.58f, 0.92f)
+            roll < 0.86f -> randomRange(0.92f, 1.26f)
+            roll < 0.97f -> randomRange(1.26f, 1.74f)
+            else -> randomRange(1.74f, 2.40f)
+        }
+    }
+
+    private fun resetFlybyPlanets(starIndex: Int) {
+        val count = flybyPlanetCount[starIndex]
+        for (p in 0 until MAX_FLYBY_PLANETS) {
+            val index = starIndex * MAX_FLYBY_PLANETS + p
+            if (p < count) {
+                flybyPlanetOrbit[index] = randomRange(0.86f + p * 0.34f, 1.28f + p * 0.48f)
+                flybyPlanetPhase[index] = randomRange(0f, (Math.PI * 2.0).toFloat())
+                flybyPlanetSpeed[index] = randomRange(-1.15f, 1.15f).let { if (abs(it) < 0.24f) it + 0.36f else it }
+                flybyPlanetSize[index] = randomRange(0.085f, 0.235f)
+                flybyPlanetTilt[index] = if (random.nextFloat() < 0.22f) randomRange(0.18f, 0.42f) else randomRange(0.46f, 1.00f)
+                setFlybyPlanetColor(index)
+            } else {
+                flybyPlanetOrbit[index] = 0f
+                flybyPlanetPhase[index] = 0f
+                flybyPlanetSpeed[index] = 0f
+                flybyPlanetSize[index] = 0f
+                flybyPlanetTilt[index] = 0f
+                flybyPlanetR[index] = 0f
+                flybyPlanetG[index] = 0f
+                flybyPlanetB[index] = 0f
+            }
+        }
     }
 
     private fun resetStar(i: Int, randomDepth: Boolean) {
@@ -1082,18 +1452,18 @@ class GlStarfieldRenderer(private val context: Context) {
     }
 
     private fun resetNebula(i: Int, randomDepth: Boolean) {
-        val z = if (randomDepth) randomRange(0.58f, 3.05f) else randomRange(2.25f, 3.20f)
+        val z = if (randomDepth) randomRange(0.72f, 3.30f) else randomRange(2.45f, 3.35f)
         val screenX = randomRange(-1.18f, 1.18f)
         val screenY = randomRange(-1.12f, 1.12f)
         nebulaZ[i] = z
         nebulaX[i] = screenX * z * aspect * FIELD_OF_VIEW
         nebulaY[i] = screenY * z * FIELD_OF_VIEW
-        nebulaSize[i] = randomRange(0.32f, 0.82f)
+        nebulaSize[i] = randomRange(0.22f, 0.62f)
         nebulaSpeed[i] = randomRange(0.72f, 1.34f)
         nebulaRot[i] = randomRange(0f, (Math.PI * 2.0).toFloat())
         nebulaSpin[i] = randomRange(-1.0f, 1.0f).let { if (abs(it) < 0.24f) it + 0.31f else it }
         val driftAngle = randomRange(0f, (Math.PI * 2.0).toFloat())
-        val driftAmount = randomRange(0.030f, 0.105f)
+        val driftAmount = randomRange(0.008f, 0.042f)
         nebulaDriftX[i] = cos(driftAngle) * driftAmount
         nebulaDriftY[i] = sin(driftAngle) * driftAmount
         nebulaSpawnFade[i] = if (randomDepth) randomRange(0.62f, 1.0f) else 0f
@@ -1305,6 +1675,46 @@ class GlStarfieldRenderer(private val context: Context) {
         }
     }
 
+    private fun setFlybyStarColor(i: Int) {
+        val jitter = randomRange(-0.035f, 0.035f)
+        val roll = random.nextFloat()
+        when {
+            roll < 0.26f -> setFlybyStarColor(i, 1.00f, 0.95f + jitter, 0.82f + jitter, randomRange(0.70f, 1.02f))
+            roll < 0.46f -> setFlybyStarColor(i, 1.00f, 0.82f + jitter, 0.54f + jitter, randomRange(0.66f, 1.05f))
+            roll < 0.62f -> setFlybyStarColor(i, 1.00f, 0.56f + jitter, 0.34f + jitter, randomRange(0.60f, 0.96f))
+            roll < 0.78f -> setFlybyStarColor(i, 0.82f + jitter, 0.92f + jitter, 1.00f, randomRange(0.82f, 1.22f))
+            roll < 0.90f -> setFlybyStarColor(i, 0.60f + jitter, 0.78f + jitter, 1.00f, randomRange(0.92f, 1.35f))
+            roll < 0.97f -> setFlybyStarColor(i, 1.00f, 0.42f + jitter, 0.30f + jitter, randomRange(1.00f, 1.45f))
+            else -> setFlybyStarColor(i, 0.76f + jitter, 0.90f + jitter, 1.00f, randomRange(1.12f, 1.58f))
+        }
+    }
+
+    private fun setFlybyStarColor(i: Int, r: Float, g: Float, b: Float, luminosity: Float) {
+        flybyR[i] = r.coerceIn(0f, 1f)
+        flybyG[i] = g.coerceIn(0f, 1f)
+        flybyB[i] = b.coerceIn(0f, 1f)
+        flybyLuminosity[i] = luminosity.coerceIn(0.35f, 1.70f)
+    }
+
+    private fun setFlybyPlanetColor(i: Int) {
+        when ((random.nextInt(8) + config.palette) % 8) {
+            0 -> setFlybyPlanetColor(i, 0.42f, 0.64f, 1.00f)
+            1 -> setFlybyPlanetColor(i, 0.92f, 0.58f, 0.30f)
+            2 -> setFlybyPlanetColor(i, 0.48f, 0.92f, 0.68f)
+            3 -> setFlybyPlanetColor(i, 0.82f, 0.76f, 0.55f)
+            4 -> setFlybyPlanetColor(i, 0.64f, 0.46f, 0.94f)
+            5 -> setFlybyPlanetColor(i, 0.90f, 0.34f, 0.36f)
+            6 -> setFlybyPlanetColor(i, 0.42f, 0.86f, 0.94f)
+            else -> setFlybyPlanetColor(i, 0.68f, 0.74f, 0.82f)
+        }
+    }
+
+    private fun setFlybyPlanetColor(i: Int, r: Float, g: Float, b: Float) {
+        flybyPlanetR[i] = r.coerceIn(0f, 1f)
+        flybyPlanetG[i] = g.coerceIn(0f, 1f)
+        flybyPlanetB[i] = b.coerceIn(0f, 1f)
+    }
+
     private fun randomStarSpawnScreenPosition(): Pair<Float, Float> {
         val clusterAmount = config.clusterAmount.coerceIn(0f, 1f)
         val useCluster = clusterAmount > 0.01f && random.nextFloat() < (0.10f + clusterAmount * 0.56f)
@@ -1385,6 +1795,36 @@ class GlStarfieldRenderer(private val context: Context) {
         buffer.put(g)
         buffer.put(b)
         buffer.put(a)
+    }
+
+    private fun putOrbitEllipse(
+        buffer: FloatBuffer,
+        centerX: Float,
+        centerY: Float,
+        radiusXPx: Float,
+        radiusYPx: Float,
+        r: Float,
+        g: Float,
+        b: Float,
+        a: Float,
+        pxToNdcX: Float,
+        pxToNdcY: Float
+    ): Int {
+        if (a <= 0.001f || radiusXPx <= 0f || radiusYPx <= 0f) return 0
+        var previousX = centerX + radiusXPx * pxToNdcX
+        var previousY = centerY
+        var vertices = 0
+        for (segment in 1..FLYBY_ORBIT_SEGMENTS) {
+            val angle = (segment.toFloat() / FLYBY_ORBIT_SEGMENTS.toFloat()) * (Math.PI * 2.0).toFloat()
+            val nextX = centerX + cos(angle) * radiusXPx * pxToNdcX
+            val nextY = centerY + sin(angle) * radiusYPx * pxToNdcY
+            putLineVertex(buffer, previousX, previousY, r, g, b, a)
+            putLineVertex(buffer, nextX, nextY, r, g, b, a)
+            previousX = nextX
+            previousY = nextY
+            vertices += 2
+        }
+        return vertices
     }
 
     private fun putNebulaQuad(

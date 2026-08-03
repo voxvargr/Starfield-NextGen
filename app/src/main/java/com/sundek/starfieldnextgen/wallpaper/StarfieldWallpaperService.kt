@@ -140,7 +140,7 @@ class StarfieldWallpaperService : WallpaperService() {
     ) : Thread("StarfieldNextGen-OpenGL") {
         private companion object {
             const val TAG = "GlWallpaperThread"
-            const val IDLE_RELEASE_NS = 1_500_000_000L
+            const val IDLE_RELEASE_NS = 15_000_000_000L
         }
 
         @Volatile private var running = true
