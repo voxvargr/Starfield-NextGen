@@ -1,12 +1,18 @@
 package com.sundek.starfieldnextgen.settings
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.app.WallpaperManager
+import android.content.ComponentName
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.text.InputType
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -16,9 +22,22 @@ import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.slider.Slider
 import com.google.android.material.switchmaterial.SwitchMaterial
+import com.sundek.starfieldnextgen.wallpaper.StarfieldWallpaperService
+import org.json.JSONArray
+import org.json.JSONObject
 
 class WallpaperSettingsActivity : Activity() {
     private val prefs by lazy { StarfieldPrefs.prefs(this) }
+
+    private data class Preset(
+        val name: String,
+        val values: Map<String, Any>
+    )
+
+    private data class PresetKey(
+        val key: String,
+        val defaultValue: Any
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -36,12 +55,15 @@ class WallpaperSettingsActivity : Activity() {
         }
 
         root.addView(header("Starfield Settings"))
+        root.addView(topActionButton("Open Live Preview") { openWallpaperPreview() })
         root.addView(section("Presets") {
             addView(presetRow())
         })
         root.addView(section("Performance") {
             addView(fpsSelector())
             addView(powerSaveSelector())
+            addView(switchRow("Adaptive quality", StarfieldPrefs.KEY_ADAPTIVE_QUALITY, StarfieldPrefs.DEFAULT_ADAPTIVE_QUALITY))
+            addView(switchRow("Performance stats in logcat", StarfieldPrefs.KEY_DEBUG_STATS, StarfieldPrefs.DEFAULT_DEBUG_STATS))
         })
         root.addView(section("Space Density") {
             addView(intSlider("Star density", StarfieldPrefs.KEY_STAR_COUNT, StarfieldPrefs.MIN_STAR_COUNT, StarfieldPrefs.MAX_STAR_COUNT, StarfieldPrefs.DEFAULT_STAR_COUNT, " stars"))
@@ -84,6 +106,23 @@ class WallpaperSettingsActivity : Activity() {
         setContentView(scroll)
     }
 
+    private fun openWallpaperPreview() {
+        val component = ComponentName(this, StarfieldWallpaperService::class.java)
+        val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
+            putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT, component)
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            Toast.makeText(this, "Opening wallpaper picker.", Toast.LENGTH_SHORT).show()
+            openWallpaperChooser()
+        }
+    }
+
+    private fun openWallpaperChooser() {
+        startActivity(Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER))
+    }
+
     private fun header(text: String): TextView = TextView(this).apply {
         this.text = text
         textSize = 30f
@@ -121,10 +160,32 @@ class WallpaperSettingsActivity : Activity() {
     private fun presetRow(): LinearLayout {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(presetButton("Battery") { applyBatteryPreset() })
-            addView(presetButton("Balanced") { applyBalancedPreset() })
-            addView(presetButton("Cinematic") { applyCinematicPreset() })
-            addView(presetButton("Max") { applyMaxPreset() })
+            addView(presetButton("Vox Preference") { applyPreset(voxPreferencePreset()) })
+            addView(presetButton("Realism") { applyPreset(realismPreset()) })
+            addView(presetButton("Smooth Performance") { applyPreset(smoothPerformancePreset()) })
+            addView(presetButton("Battery Saver") { applyPreset(batterySaverPreset()) })
+            addView(presetButton("Max Showcase") { applyPreset(maxShowcasePreset()) })
+            addView(presetButton("Save Current as Preset") { showSavePresetDialog() })
+            addView(presetButton("Export Saved Presets") { exportCustomPresets() })
+            addView(presetButton("Import Saved Presets") { showImportPresetDialog() })
+
+            val customPresets = customPresets()
+            if (customPresets.isNotEmpty()) {
+                addView(TextView(this@WallpaperSettingsActivity).apply {
+                    text = "Saved presets"
+                    textSize = 14f
+                    setTextColor(Color.rgb(184, 199, 232))
+                    setPadding(0, dp(14), 0, dp(2))
+                })
+                customPresets.forEach { preset ->
+                    addView(presetButton(preset.name) { applyPreset(preset) }.apply {
+                        setOnLongClickListener {
+                            deleteCustomPreset(preset.name)
+                            true
+                        }
+                    })
+                }
+            }
         }
     }
 
@@ -142,8 +203,24 @@ class WallpaperSettingsActivity : Activity() {
             }
             setOnClickListener {
                 action()
-                Toast.makeText(this@WallpaperSettingsActivity, "$label preset applied", Toast.LENGTH_SHORT).show()
-                recreate()
+            }
+        }
+    }
+
+    private fun topActionButton(label: String, action: () -> Unit): MaterialButton {
+        return MaterialButton(this).apply {
+            text = label
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(40, 79, 134))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(12)
+            }
+            setOnClickListener {
+                action()
             }
         }
     }
@@ -324,86 +401,347 @@ class WallpaperSettingsActivity : Activity() {
         }
     }
 
-    private fun applyBatteryPreset() {
+    private fun applyPreset(preset: Preset) {
+        val editor = prefs.edit()
+        preset.values.forEach { (key, value) ->
+            when (value) {
+                is Boolean -> editor.putBoolean(key, value)
+                is Int -> editor.putInt(key, value)
+                is String -> editor.putString(key, value)
+            }
+        }
+        editor.apply()
+        StarfieldPrefs.read(this)
+        Toast.makeText(this, "${preset.name} preset applied", Toast.LENGTH_SHORT).show()
+        recreate()
+    }
+
+    private fun voxPreferencePreset(): Preset = Preset(
+        "Vox Preference",
+        presetValues(
+            StarfieldPrefs.KEY_TARGET_FPS to 120,
+            StarfieldPrefs.KEY_ADAPTIVE_QUALITY to true,
+            StarfieldPrefs.KEY_STAR_COUNT to StarfieldPrefs.MAX_STAR_COUNT,
+            StarfieldPrefs.KEY_FLIGHT_SPEED to 20,
+            StarfieldPrefs.KEY_STAR_DIRECTION_DRIFT to 30,
+            StarfieldPrefs.KEY_SYSTEM_CHANCE to 35,
+            StarfieldPrefs.KEY_BINARY_CHANCE to 24,
+            StarfieldPrefs.KEY_GALACTIC_PLANE to 72,
+            StarfieldPrefs.KEY_STAR_CLUSTERS to 68,
+            StarfieldPrefs.KEY_INTERSTELLAR_DUST to 52,
+            StarfieldPrefs.KEY_PLANET_MIN_BRIGHTNESS to 22,
+            StarfieldPrefs.KEY_PLANET_MAX_BRIGHTNESS to 190,
+            StarfieldPrefs.KEY_NEBULA_COUNT to 16,
+            StarfieldPrefs.KEY_NEBULA_BRIGHTNESS to 100,
+            StarfieldPrefs.KEY_COMET_FREQUENCY to 34,
+            StarfieldPrefs.KEY_BLACK_HOLE_CHANCE to 28,
+            StarfieldPrefs.KEY_BLACK_HOLES to true,
+            StarfieldPrefs.KEY_GLOW to true,
+            StarfieldPrefs.KEY_POWER_SAVE_BEHAVIOR to StarfieldPrefs.POWER_SAVE_IGNORE
+        )
+    )
+
+    private fun realismPreset(): Preset = Preset(
+        "Realism",
+        presetValues(
+            StarfieldPrefs.KEY_TARGET_FPS to 60,
+            StarfieldPrefs.KEY_ADAPTIVE_QUALITY to true,
+            StarfieldPrefs.KEY_STAR_COUNT to 7600,
+            StarfieldPrefs.KEY_FLIGHT_SPEED to 42,
+            StarfieldPrefs.KEY_STAR_DIRECTION_DRIFT to 10,
+            StarfieldPrefs.KEY_SYSTEM_CHANCE to 20,
+            StarfieldPrefs.KEY_BINARY_CHANCE to 18,
+            StarfieldPrefs.KEY_GALACTIC_PLANE to 42,
+            StarfieldPrefs.KEY_STAR_CLUSTERS to 32,
+            StarfieldPrefs.KEY_INTERSTELLAR_DUST to 28,
+            StarfieldPrefs.KEY_PLANET_MIN_BRIGHTNESS to 8,
+            StarfieldPrefs.KEY_PLANET_MAX_BRIGHTNESS to 130,
+            StarfieldPrefs.KEY_NEBULA_COUNT to 8,
+            StarfieldPrefs.KEY_NEBULA_BRIGHTNESS to 74,
+            StarfieldPrefs.KEY_NEBULA_MOTION to 42,
+            StarfieldPrefs.KEY_COMET_FREQUENCY to 10,
+            StarfieldPrefs.KEY_BLACK_HOLE_CHANCE to 8,
+            StarfieldPrefs.KEY_BLACK_HOLES to true,
+            StarfieldPrefs.KEY_POWER_SAVE_BEHAVIOR to StarfieldPrefs.POWER_SAVE_CAP_30
+        )
+    )
+
+    private fun smoothPerformancePreset(): Preset = Preset(
+        "Smooth Performance",
+        presetValues(
+            StarfieldPrefs.KEY_TARGET_FPS to 60,
+            StarfieldPrefs.KEY_ADAPTIVE_QUALITY to true,
+            StarfieldPrefs.KEY_STAR_COUNT to 5200,
+            StarfieldPrefs.KEY_FLIGHT_SPEED to 48,
+            StarfieldPrefs.KEY_STAR_DIRECTION_DRIFT to 12,
+            StarfieldPrefs.KEY_SYSTEM_CHANCE to 14,
+            StarfieldPrefs.KEY_BINARY_CHANCE to 8,
+            StarfieldPrefs.KEY_GALACTIC_PLANE to 36,
+            StarfieldPrefs.KEY_STAR_CLUSTERS to 22,
+            StarfieldPrefs.KEY_INTERSTELLAR_DUST to 20,
+            StarfieldPrefs.KEY_NEBULA_COUNT to 6,
+            StarfieldPrefs.KEY_NEBULA_BRIGHTNESS to 70,
+            StarfieldPrefs.KEY_COMET_FREQUENCY to 8,
+            StarfieldPrefs.KEY_BLACK_HOLE_CHANCE to 8,
+            StarfieldPrefs.KEY_BLACK_HOLES to true,
+            StarfieldPrefs.KEY_POWER_SAVE_BEHAVIOR to StarfieldPrefs.POWER_SAVE_CAP_30
+        )
+    )
+
+    private fun batterySaverPreset(): Preset = Preset(
+        "Battery Saver",
+        presetValues(
+            StarfieldPrefs.KEY_TARGET_FPS to 30,
+            StarfieldPrefs.KEY_ADAPTIVE_QUALITY to true,
+            StarfieldPrefs.KEY_STAR_COUNT to 2400,
+            StarfieldPrefs.KEY_FLIGHT_SPEED to 36,
+            StarfieldPrefs.KEY_STAR_DIRECTION_DRIFT to 8,
+            StarfieldPrefs.KEY_SYSTEM_CHANCE to 6,
+            StarfieldPrefs.KEY_BINARY_CHANCE to 4,
+            StarfieldPrefs.KEY_GALACTIC_PLANE to 22,
+            StarfieldPrefs.KEY_STAR_CLUSTERS to 10,
+            StarfieldPrefs.KEY_INTERSTELLAR_DUST to 12,
+            StarfieldPrefs.KEY_PLANET_MIN_BRIGHTNESS to 6,
+            StarfieldPrefs.KEY_PLANET_MAX_BRIGHTNESS to 115,
+            StarfieldPrefs.KEY_NEBULA_COUNT to 3,
+            StarfieldPrefs.KEY_NEBULA_BRIGHTNESS to 62,
+            StarfieldPrefs.KEY_COMET_FREQUENCY to 4,
+            StarfieldPrefs.KEY_BLACK_HOLES to false,
+            StarfieldPrefs.KEY_GLOW to true,
+            StarfieldPrefs.KEY_POWER_SAVE_BEHAVIOR to StarfieldPrefs.POWER_SAVE_PAUSE
+        )
+    )
+
+    private fun maxShowcasePreset(): Preset = Preset(
+        "Max Showcase",
+        presetValues(
+            StarfieldPrefs.KEY_TARGET_FPS to 120,
+            StarfieldPrefs.KEY_ADAPTIVE_QUALITY to false,
+            StarfieldPrefs.KEY_STAR_COUNT to StarfieldPrefs.MAX_STAR_COUNT,
+            StarfieldPrefs.KEY_FLIGHT_SPEED to 34,
+            StarfieldPrefs.KEY_STAR_DIRECTION_DRIFT to 22,
+            StarfieldPrefs.KEY_SYSTEM_CHANCE to 35,
+            StarfieldPrefs.KEY_BINARY_CHANCE to 24,
+            StarfieldPrefs.KEY_GALACTIC_PLANE to 72,
+            StarfieldPrefs.KEY_STAR_CLUSTERS to 68,
+            StarfieldPrefs.KEY_INTERSTELLAR_DUST to 52,
+            StarfieldPrefs.KEY_PLANET_MIN_BRIGHTNESS to 22,
+            StarfieldPrefs.KEY_PLANET_MAX_BRIGHTNESS to 190,
+            StarfieldPrefs.KEY_NEBULA_COUNT to 16,
+            StarfieldPrefs.KEY_NEBULA_BRIGHTNESS to 100,
+            StarfieldPrefs.KEY_COMET_FREQUENCY to 34,
+            StarfieldPrefs.KEY_BLACK_HOLE_CHANCE to 28,
+            StarfieldPrefs.KEY_BLACK_HOLES to true,
+            StarfieldPrefs.KEY_GLOW to true,
+            StarfieldPrefs.KEY_POWER_SAVE_BEHAVIOR to StarfieldPrefs.POWER_SAVE_IGNORE
+        )
+    )
+
+    private fun presetValues(vararg overrides: Pair<String, Any>): Map<String, Any> {
+        return presetKeys().associate { it.key to it.defaultValue }.toMutableMap().apply {
+            overrides.forEach { (key, value) -> put(key, value) }
+        }
+    }
+
+    private fun presetKeys(): List<PresetKey> = listOf(
+        PresetKey(StarfieldPrefs.KEY_STAR_COUNT, StarfieldPrefs.DEFAULT_STAR_COUNT),
+        PresetKey(StarfieldPrefs.KEY_TARGET_FPS, StarfieldPrefs.DEFAULT_TARGET_FPS),
+        PresetKey(StarfieldPrefs.KEY_ADAPTIVE_QUALITY, StarfieldPrefs.DEFAULT_ADAPTIVE_QUALITY),
+        PresetKey(StarfieldPrefs.KEY_FLIGHT_SPEED, StarfieldPrefs.DEFAULT_FLIGHT_SPEED_PERCENT),
+        PresetKey(StarfieldPrefs.KEY_SYSTEM_CHANCE, StarfieldPrefs.DEFAULT_SYSTEM_CHANCE_PERCENT),
+        PresetKey(StarfieldPrefs.KEY_PLANET_MIN_BRIGHTNESS, StarfieldPrefs.DEFAULT_PLANET_MIN_BRIGHTNESS_PERCENT),
+        PresetKey(StarfieldPrefs.KEY_PLANET_MAX_BRIGHTNESS, StarfieldPrefs.DEFAULT_PLANET_MAX_BRIGHTNESS_PERCENT),
+        PresetKey(StarfieldPrefs.KEY_BINARY_CHANCE, StarfieldPrefs.DEFAULT_BINARY_CHANCE_PERCENT),
+        PresetKey(StarfieldPrefs.KEY_STAR_DIRECTION_DRIFT, StarfieldPrefs.DEFAULT_STAR_DIRECTION_DRIFT_PERCENT),
+        PresetKey(StarfieldPrefs.KEY_GALACTIC_PLANE, StarfieldPrefs.DEFAULT_GALACTIC_PLANE_PERCENT),
+        PresetKey(StarfieldPrefs.KEY_STAR_CLUSTERS, StarfieldPrefs.DEFAULT_STAR_CLUSTER_PERCENT),
+        PresetKey(StarfieldPrefs.KEY_INTERSTELLAR_DUST, StarfieldPrefs.DEFAULT_INTERSTELLAR_DUST_PERCENT),
+        PresetKey(StarfieldPrefs.KEY_NEBULA_COUNT, StarfieldPrefs.DEFAULT_NEBULA_COUNT),
+        PresetKey(StarfieldPrefs.KEY_BLACK_HOLE_CHANCE, StarfieldPrefs.DEFAULT_BLACK_HOLE_CHANCE_PERCENT),
+        PresetKey(StarfieldPrefs.KEY_NEBULA_BRIGHTNESS, StarfieldPrefs.DEFAULT_NEBULA_BRIGHTNESS_PERCENT),
+        PresetKey(StarfieldPrefs.KEY_NEBULA_MOTION, StarfieldPrefs.DEFAULT_NEBULA_MOTION_PERCENT),
+        PresetKey(StarfieldPrefs.KEY_STAR_MIN_BRIGHTNESS, StarfieldPrefs.DEFAULT_STAR_MIN_BRIGHTNESS_PERCENT),
+        PresetKey(StarfieldPrefs.KEY_STAR_MAX_BRIGHTNESS, StarfieldPrefs.DEFAULT_STAR_MAX_BRIGHTNESS_PERCENT),
+        PresetKey(StarfieldPrefs.KEY_TRAILS, StarfieldPrefs.DEFAULT_TRAILS),
+        PresetKey(StarfieldPrefs.KEY_ORBIT_LINES, StarfieldPrefs.DEFAULT_ORBIT_LINES),
+        PresetKey(StarfieldPrefs.KEY_GLOW, StarfieldPrefs.DEFAULT_GLOW),
+        PresetKey(StarfieldPrefs.KEY_NEBULAS, StarfieldPrefs.DEFAULT_NEBULAS),
+        PresetKey(StarfieldPrefs.KEY_BLACK_HOLES, StarfieldPrefs.DEFAULT_BLACK_HOLES),
+        PresetKey(StarfieldPrefs.KEY_POWER_SAVE_BEHAVIOR, StarfieldPrefs.DEFAULT_POWER_SAVE_BEHAVIOR),
+        PresetKey(StarfieldPrefs.KEY_PALETTE, StarfieldPrefs.DEFAULT_PALETTE),
+        PresetKey(StarfieldPrefs.KEY_VIGNETTE, StarfieldPrefs.DEFAULT_VIGNETTE),
+        PresetKey(StarfieldPrefs.KEY_STAR_TEMPERATURE, StarfieldPrefs.DEFAULT_STAR_TEMPERATURE_PERCENT),
+        PresetKey(StarfieldPrefs.KEY_COMET_FREQUENCY, StarfieldPrefs.DEFAULT_COMET_FREQUENCY_PERCENT),
+        PresetKey(StarfieldPrefs.KEY_NEBULA_PALETTE_INTENSITY, StarfieldPrefs.DEFAULT_NEBULA_PALETTE_INTENSITY_PERCENT)
+    )
+
+    private fun currentPreset(name: String): Preset {
+        val values = presetKeys().associate { presetKey ->
+            val value = when (val default = presetKey.defaultValue) {
+                is Boolean -> prefs.getBoolean(presetKey.key, default)
+                is Int -> prefs.getInt(presetKey.key, default)
+                is String -> prefs.getString(presetKey.key, default) ?: default
+                else -> default
+            }
+            presetKey.key to value
+        }
+        return Preset(name, values)
+    }
+
+    private fun showSavePresetDialog() {
+        val input = EditText(this).apply {
+            hint = "Preset name"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Save current settings")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val name = input.text.toString().trim().take(48)
+                if (name.isBlank()) {
+                    Toast.makeText(this, "Preset name is required", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val presets = customPresets()
+                    .filterNot { it.name.equals(name, ignoreCase = true) }
+                    .plus(currentPreset(name))
+                    .sortedBy { it.name.lowercase() }
+                saveCustomPresets(presets)
+                Toast.makeText(this, "$name saved", Toast.LENGTH_SHORT).show()
+                recreate()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun deleteCustomPreset(name: String) {
+        AlertDialog.Builder(this)
+            .setTitle("Delete preset")
+            .setMessage("Delete $name?")
+            .setPositiveButton("Delete") { _, _ ->
+                saveCustomPresets(customPresets().filterNot { it.name == name })
+                Toast.makeText(this, "$name deleted", Toast.LENGTH_SHORT).show()
+                recreate()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun exportCustomPresets() {
+        val presets = customPresets()
+        if (presets.isEmpty()) {
+            Toast.makeText(this, "No saved presets to export", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val json = customPresetsExportJson(presets)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Starfield NextGen custom presets")
+            putExtra(Intent.EXTRA_TEXT, json)
+        }
+        startActivity(Intent.createChooser(intent, "Export saved presets"))
+    }
+
+    private fun showImportPresetDialog() {
+        val input = EditText(this).apply {
+            hint = "Paste exported preset JSON"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 5
+            setSingleLine(false)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Import saved presets")
+            .setView(input)
+            .setPositiveButton("Import") { _, _ ->
+                val imported = try {
+                    parseCustomPresets(input.text.toString())
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                if (imported.isEmpty()) {
+                    Toast.makeText(this, "No valid presets found", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val merged = (customPresets() + imported)
+                    .associateBy { it.name.lowercase() }
+                    .values
+                    .sortedBy { it.name.lowercase() }
+                saveCustomPresets(merged)
+                Toast.makeText(this, "${imported.size} preset(s) imported", Toast.LENGTH_SHORT).show()
+                recreate()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun customPresets(): List<Preset> {
+        val raw = prefs.getString(StarfieldPrefs.KEY_CUSTOM_PRESETS_JSON, "").orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return try {
+            parseCustomPresets(raw)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveCustomPresets(presets: List<Preset>) {
         prefs.edit()
-            .putInt(StarfieldPrefs.KEY_TARGET_FPS, 30)
-            .putInt(StarfieldPrefs.KEY_STAR_COUNT, 2400)
-            .putInt(StarfieldPrefs.KEY_SYSTEM_CHANCE, 6)
-            .putInt(StarfieldPrefs.KEY_BINARY_CHANCE, 4)
-            .putInt(StarfieldPrefs.KEY_GALACTIC_PLANE, 22)
-            .putInt(StarfieldPrefs.KEY_STAR_CLUSTERS, 10)
-            .putInt(StarfieldPrefs.KEY_PLANET_MIN_BRIGHTNESS, 6)
-            .putInt(StarfieldPrefs.KEY_PLANET_MAX_BRIGHTNESS, 115)
-            .putInt(StarfieldPrefs.KEY_INTERSTELLAR_DUST, 12)
-            .putInt(StarfieldPrefs.KEY_NEBULA_COUNT, 3)
-            .putInt(StarfieldPrefs.KEY_NEBULA_BRIGHTNESS, 62)
-            .putInt(StarfieldPrefs.KEY_COMET_FREQUENCY, 4)
-            .putBoolean(StarfieldPrefs.KEY_BLACK_HOLES, false)
-            .putBoolean(StarfieldPrefs.KEY_GLOW, true)
-            .putString(StarfieldPrefs.KEY_POWER_SAVE_BEHAVIOR, StarfieldPrefs.POWER_SAVE_PAUSE)
+            .putString(StarfieldPrefs.KEY_CUSTOM_PRESETS_JSON, customPresetsExportJson(presets))
             .apply()
     }
 
-    private fun applyBalancedPreset() {
-        prefs.edit()
-            .putInt(StarfieldPrefs.KEY_TARGET_FPS, StarfieldPrefs.DEFAULT_TARGET_FPS)
-            .putInt(StarfieldPrefs.KEY_STAR_COUNT, StarfieldPrefs.DEFAULT_STAR_COUNT)
-            .putInt(StarfieldPrefs.KEY_SYSTEM_CHANCE, StarfieldPrefs.DEFAULT_SYSTEM_CHANCE_PERCENT)
-            .putInt(StarfieldPrefs.KEY_BINARY_CHANCE, StarfieldPrefs.DEFAULT_BINARY_CHANCE_PERCENT)
-            .putInt(StarfieldPrefs.KEY_GALACTIC_PLANE, StarfieldPrefs.DEFAULT_GALACTIC_PLANE_PERCENT)
-            .putInt(StarfieldPrefs.KEY_STAR_CLUSTERS, StarfieldPrefs.DEFAULT_STAR_CLUSTER_PERCENT)
-            .putInt(StarfieldPrefs.KEY_PLANET_MIN_BRIGHTNESS, StarfieldPrefs.DEFAULT_PLANET_MIN_BRIGHTNESS_PERCENT)
-            .putInt(StarfieldPrefs.KEY_PLANET_MAX_BRIGHTNESS, StarfieldPrefs.DEFAULT_PLANET_MAX_BRIGHTNESS_PERCENT)
-            .putInt(StarfieldPrefs.KEY_INTERSTELLAR_DUST, StarfieldPrefs.DEFAULT_INTERSTELLAR_DUST_PERCENT)
-            .putInt(StarfieldPrefs.KEY_NEBULA_COUNT, StarfieldPrefs.DEFAULT_NEBULA_COUNT)
-            .putInt(StarfieldPrefs.KEY_NEBULA_BRIGHTNESS, StarfieldPrefs.DEFAULT_NEBULA_BRIGHTNESS_PERCENT)
-            .putInt(StarfieldPrefs.KEY_COMET_FREQUENCY, StarfieldPrefs.DEFAULT_COMET_FREQUENCY_PERCENT)
-            .putBoolean(StarfieldPrefs.KEY_BLACK_HOLES, StarfieldPrefs.DEFAULT_BLACK_HOLES)
-            .putBoolean(StarfieldPrefs.KEY_GLOW, StarfieldPrefs.DEFAULT_GLOW)
-            .putString(StarfieldPrefs.KEY_POWER_SAVE_BEHAVIOR, StarfieldPrefs.DEFAULT_POWER_SAVE_BEHAVIOR)
-            .apply()
+    private fun customPresetsExportJson(presets: List<Preset>): String {
+        return JSONObject()
+            .put("format", "starfield-nextgen-presets")
+            .put("version", 1)
+            .put("presets", presetsToJsonArray(presets))
+            .toString(2)
     }
 
-    private fun applyCinematicPreset() {
-        prefs.edit()
-            .putInt(StarfieldPrefs.KEY_TARGET_FPS, 60)
-            .putInt(StarfieldPrefs.KEY_STAR_COUNT, 7200)
-            .putInt(StarfieldPrefs.KEY_SYSTEM_CHANCE, 24)
-            .putInt(StarfieldPrefs.KEY_BINARY_CHANCE, 16)
-            .putInt(StarfieldPrefs.KEY_GALACTIC_PLANE, 54)
-            .putInt(StarfieldPrefs.KEY_STAR_CLUSTERS, 42)
-            .putInt(StarfieldPrefs.KEY_PLANET_MIN_BRIGHTNESS, 16)
-            .putInt(StarfieldPrefs.KEY_PLANET_MAX_BRIGHTNESS, 170)
-            .putInt(StarfieldPrefs.KEY_INTERSTELLAR_DUST, 34)
-            .putInt(StarfieldPrefs.KEY_NEBULA_COUNT, 10)
-            .putInt(StarfieldPrefs.KEY_NEBULA_BRIGHTNESS, 92)
-            .putInt(StarfieldPrefs.KEY_COMET_FREQUENCY, 18)
-            .putInt(StarfieldPrefs.KEY_BLACK_HOLE_CHANCE, 18)
-            .putBoolean(StarfieldPrefs.KEY_BLACK_HOLES, true)
-            .putBoolean(StarfieldPrefs.KEY_GLOW, true)
-            .putString(StarfieldPrefs.KEY_POWER_SAVE_BEHAVIOR, StarfieldPrefs.POWER_SAVE_IGNORE)
-            .apply()
+    private fun presetsToJsonArray(presets: List<Preset>): JSONArray {
+        val array = JSONArray()
+        presets.forEach { preset ->
+            val values = JSONObject()
+            preset.values.forEach { (key, value) ->
+                values.put(key, value)
+            }
+            array.put(
+                JSONObject()
+                    .put("name", preset.name)
+                    .put("values", values)
+            )
+        }
+        return array
     }
 
-    private fun applyMaxPreset() {
-        prefs.edit()
-            .putInt(StarfieldPrefs.KEY_TARGET_FPS, 120)
-            .putInt(StarfieldPrefs.KEY_STAR_COUNT, StarfieldPrefs.MAX_STAR_COUNT)
-            .putInt(StarfieldPrefs.KEY_SYSTEM_CHANCE, 35)
-            .putInt(StarfieldPrefs.KEY_BINARY_CHANCE, 24)
-            .putInt(StarfieldPrefs.KEY_GALACTIC_PLANE, 72)
-            .putInt(StarfieldPrefs.KEY_STAR_CLUSTERS, 68)
-            .putInt(StarfieldPrefs.KEY_PLANET_MIN_BRIGHTNESS, 22)
-            .putInt(StarfieldPrefs.KEY_PLANET_MAX_BRIGHTNESS, 190)
-            .putInt(StarfieldPrefs.KEY_INTERSTELLAR_DUST, 52)
-            .putInt(StarfieldPrefs.KEY_NEBULA_COUNT, 16)
-            .putInt(StarfieldPrefs.KEY_NEBULA_BRIGHTNESS, 100)
-            .putInt(StarfieldPrefs.KEY_COMET_FREQUENCY, 34)
-            .putInt(StarfieldPrefs.KEY_BLACK_HOLE_CHANCE, 28)
-            .putBoolean(StarfieldPrefs.KEY_BLACK_HOLES, true)
-            .putBoolean(StarfieldPrefs.KEY_GLOW, true)
-            .putString(StarfieldPrefs.KEY_POWER_SAVE_BEHAVIOR, StarfieldPrefs.POWER_SAVE_IGNORE)
-            .apply()
+    private fun parseCustomPresets(raw: String): List<Preset> {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return emptyList()
+        val array = if (trimmed.startsWith("[")) {
+            JSONArray(trimmed)
+        } else {
+            JSONObject(trimmed).optJSONArray("presets") ?: JSONArray()
+        }
+        val presetKeys = presetKeys()
+        val presets = ArrayList<Preset>()
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val name = item.optString("name").trim().take(48)
+            val valuesObject = item.optJSONObject("values") ?: continue
+            if (name.isBlank()) continue
+            val values = LinkedHashMap<String, Any>()
+            presetKeys.forEach { presetKey ->
+                if (!valuesObject.has(presetKey.key)) return@forEach
+                when (val default = presetKey.defaultValue) {
+                    is Boolean -> values[presetKey.key] = valuesObject.optBoolean(presetKey.key, default)
+                    is Int -> values[presetKey.key] = valuesObject.optInt(presetKey.key, default)
+                    is String -> values[presetKey.key] = valuesObject.optString(presetKey.key, default)
+                }
+            }
+            if (values.isNotEmpty()) presets.add(Preset(name, values))
+        }
+        return presets
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()

@@ -68,6 +68,9 @@ object StarfieldPrefs {
     const val KEY_STAR_TEMPERATURE = "star_temperature_percent"
     const val KEY_COMET_FREQUENCY = "comet_frequency_percent"
     const val KEY_NEBULA_PALETTE_INTENSITY = "nebula_palette_intensity_percent"
+    const val KEY_DEBUG_STATS = "debug_stats_enabled"
+    const val KEY_ADAPTIVE_QUALITY = "adaptive_quality_enabled"
+    const val KEY_CUSTOM_PRESETS_JSON = "custom_presets_json"
 
     const val POWER_SAVE_PAUSE = "pause"
     const val POWER_SAVE_CAP_30 = "cap_30"
@@ -110,6 +113,8 @@ object StarfieldPrefs {
     const val DEFAULT_STAR_TEMPERATURE_PERCENT = 0
     const val DEFAULT_COMET_FREQUENCY_PERCENT = 12
     const val DEFAULT_NEBULA_PALETTE_INTENSITY_PERCENT = 78
+    const val DEFAULT_DEBUG_STATS = false
+    const val DEFAULT_ADAPTIVE_QUALITY = true
 
     fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -204,6 +209,12 @@ object StarfieldPrefs {
         val fps = targetFps(prefs)
         return if (powerSave && powerSaveBehavior(prefs) == POWER_SAVE_CAP_30) min(fps, 30) else fps
     }
+
+    fun debugStatsEnabled(prefs: SharedPreferences): Boolean =
+        prefs.getBoolean(KEY_DEBUG_STATS, DEFAULT_DEBUG_STATS)
+
+    fun adaptiveQualityEnabled(prefs: SharedPreferences): Boolean =
+        prefs.getBoolean(KEY_ADAPTIVE_QUALITY, DEFAULT_ADAPTIVE_QUALITY)
 
     fun speedPercentFromConfig(config: StarfieldConfig): Int {
         return (((config.flightSpeed - 0.06f) / (0.58f - 0.06f)) * 100f).roundToInt().coerceIn(1, 100)

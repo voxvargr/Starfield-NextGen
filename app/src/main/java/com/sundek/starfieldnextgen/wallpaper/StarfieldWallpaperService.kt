@@ -18,6 +18,7 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import com.sundek.starfieldnextgen.render.GlStarfieldRenderer
 import com.sundek.starfieldnextgen.settings.StarfieldPrefs
+import java.util.Locale
 
 class StarfieldWallpaperService : WallpaperService() {
     override fun onCreateEngine(): Engine = StarfieldEngine()
@@ -141,6 +142,9 @@ class StarfieldWallpaperService : WallpaperService() {
         private companion object {
             const val TAG = "GlWallpaperThread"
             const val IDLE_RELEASE_NS = 15_000_000_000L
+            const val STATS_LOG_NS = 3_000_000_000L
+            const val FRAME_MISS_TOLERANCE_NS = 1_000_000L
+            const val MIN_PERFORMANCE_SCALE = 0.70f
         }
 
         @Volatile private var running = true
@@ -150,11 +154,18 @@ class StarfieldWallpaperService : WallpaperService() {
         @Volatile private var height = 1
         @Volatile private var settingsReloadRequested = true
         @Volatile private var resizeRequested = true
+        @Volatile private var debugStats = StarfieldPrefs.debugStatsEnabled(prefs)
+        @Volatile private var adaptiveQuality = StarfieldPrefs.adaptiveQualityEnabled(prefs)
 
         private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
         private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
         private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
         private var renderer: GlStarfieldRenderer? = null
+        private var frameRateHintFps = 0
+        private var performanceScale = 1f
+        private var platformFrameCapFps = 0
+        private var frameCapProbeWindows = 0
+        private var lastRequestedFps = StarfieldPrefs.effectiveFps(prefs, powerSave).coerceAtLeast(1)
 
         fun requestStop() {
             running = false
@@ -189,6 +200,13 @@ class StarfieldWallpaperService : WallpaperService() {
             var lastFrameNs = 0L
             var idleSinceNs = 0L
             val startNs = System.nanoTime()
+            var statsWindowStartNs = 0L
+            var statsFrameCount = 0
+            var statsMissedFrames = 0
+            var statsDrawTotalNs = 0L
+            var statsFrameTotalNs = 0L
+            var statsMaxDrawNs = 0L
+            var statsMaxFrameNs = 0L
             try {
                 while (running) {
                     val shouldIdle = paused ||
@@ -196,6 +214,13 @@ class StarfieldWallpaperService : WallpaperService() {
                         StarfieldPrefs.shouldPauseForPowerSave(prefs, powerSave)
 
                     if (shouldIdle) {
+                        statsWindowStartNs = 0L
+                        statsFrameCount = 0
+                        statsMissedFrames = 0
+                        statsDrawTotalNs = 0L
+                        statsFrameTotalNs = 0L
+                        statsMaxDrawNs = 0L
+                        statsMaxFrameNs = 0L
                         val nowNs = System.nanoTime()
                         if (idleSinceNs == 0L) idleSinceNs = nowNs
                         lastFrameNs = 0L
@@ -208,6 +233,7 @@ class StarfieldWallpaperService : WallpaperService() {
                     idleSinceNs = 0L
 
                     ensureGlResources()
+                    applyFrameRateHint()
                     val currentRenderer = renderer ?: continue
 
                     if (resizeRequested) {
@@ -219,6 +245,39 @@ class StarfieldWallpaperService : WallpaperService() {
                     if (settingsReloadRequested) {
                         settingsReloadRequested = false
                         currentRenderer.reloadSettings()
+                        var resetStats = false
+                        val newRequestedFps = requestedFrameRate()
+                        if (newRequestedFps != lastRequestedFps) {
+                            lastRequestedFps = newRequestedFps
+                            clearPlatformFrameCap()
+                            performanceScale = 1f
+                            currentRenderer.setPerformanceScale(requestedPerformanceScale())
+                            resetStats = true
+                        }
+                        val newAdaptiveQuality = StarfieldPrefs.adaptiveQualityEnabled(prefs)
+                        if (newAdaptiveQuality != adaptiveQuality) {
+                            adaptiveQuality = newAdaptiveQuality
+                            clearPlatformFrameCap()
+                            performanceScale = 1f
+                            currentRenderer.setPerformanceScale(requestedPerformanceScale())
+                            resetStats = true
+                            Log.i(TAG, "Adaptive quality ${if (adaptiveQuality) "enabled" else "disabled"}")
+                        }
+                        val newDebugStats = StarfieldPrefs.debugStatsEnabled(prefs)
+                        if (newDebugStats != debugStats) {
+                            debugStats = newDebugStats
+                            resetStats = true
+                            Log.i(TAG, "Performance stats ${if (debugStats) "enabled" else "disabled"}")
+                        }
+                        if (resetStats) {
+                            statsWindowStartNs = 0L
+                            statsFrameCount = 0
+                            statsMissedFrames = 0
+                            statsDrawTotalNs = 0L
+                            statsFrameTotalNs = 0L
+                            statsMaxDrawNs = 0L
+                            statsMaxFrameNs = 0L
+                        }
                     }
 
                     val frameStartNs = beforeFrameNs
@@ -226,14 +285,62 @@ class StarfieldWallpaperService : WallpaperService() {
                     lastFrameNs = frameStartNs
                     val timeSeconds = (frameStartNs - startNs) / 1_000_000_000f
 
+                    val drawStartNs = System.nanoTime()
                     currentRenderer.draw(dt, timeSeconds)
+                    val drawElapsedNs = System.nanoTime() - drawStartNs
                     if (!EGL14.eglSwapBuffers(eglDisplay, eglSurface)) {
                         Log.w(TAG, "eglSwapBuffers failed: 0x${Integer.toHexString(EGL14.eglGetError())}")
                         sleepQuietly(20L)
                     }
 
                     val frameElapsedNs = System.nanoTime() - frameStartNs
-                    val delayNs = (targetFrameNs() - frameElapsedNs).coerceAtLeast(0L)
+                    val targetNs = targetFrameNs()
+                    if (debugStats) {
+                        if (statsWindowStartNs == 0L) statsWindowStartNs = frameStartNs
+                        statsFrameCount++
+                        statsDrawTotalNs += drawElapsedNs
+                        statsFrameTotalNs += frameElapsedNs
+                        statsMaxDrawNs = maxOf(statsMaxDrawNs, drawElapsedNs)
+                        statsMaxFrameNs = maxOf(statsMaxFrameNs, frameElapsedNs)
+                        if (frameElapsedNs > targetNs + FRAME_MISS_TOLERANCE_NS) statsMissedFrames++
+                        val windowNs = frameStartNs - statsWindowStartNs
+                        if (windowNs >= STATS_LOG_NS) {
+                            val actualFps = statsFrameCount * 1_000_000_000.0 / windowNs.toDouble()
+                            val requestedFps = requestedFrameRate()
+                            val targetFps = (1_000_000_000L / targetNs.coerceAtLeast(1L)).toInt()
+                            val capChanged = updatePlatformFrameCap(actualFps, requestedFps, targetFps, currentRenderer)
+                            if (!capChanged) {
+                                performanceScale = nextPerformanceScale(
+                                    actualFps = actualFps,
+                                    targetFps = targetFps,
+                                    averageDrawNs = statsDrawTotalNs / statsFrameCount.coerceAtLeast(1),
+                                    targetNs = targetNs,
+                                    missedFrames = statsMissedFrames,
+                                    frameCount = statsFrameCount
+                                )
+                            }
+                            currentRenderer.setPerformanceScale(requestedPerformanceScale())
+                            logPerfStats(
+                                windowNs = windowNs,
+                                frameCount = statsFrameCount,
+                                missedFrames = statsMissedFrames,
+                                drawTotalNs = statsDrawTotalNs,
+                                frameTotalNs = statsFrameTotalNs,
+                                maxDrawNs = statsMaxDrawNs,
+                                maxFrameNs = statsMaxFrameNs,
+                                targetNs = targetNs,
+                                rendererStats = currentRenderer.snapshotStats()
+                            )
+                            statsWindowStartNs = frameStartNs
+                            statsFrameCount = 0
+                            statsMissedFrames = 0
+                            statsDrawTotalNs = 0L
+                            statsFrameTotalNs = 0L
+                            statsMaxDrawNs = 0L
+                            statsMaxFrameNs = 0L
+                        }
+                    }
+                    val delayNs = (targetNs - frameElapsedNs).coerceAtLeast(0L)
                     if (delayNs > 0L) sleepNanos(delayNs)
                 }
             } catch (t: Throwable) {
@@ -243,9 +350,151 @@ class StarfieldWallpaperService : WallpaperService() {
             }
         }
 
+        private fun logPerfStats(
+            windowNs: Long,
+            frameCount: Int,
+            missedFrames: Int,
+            drawTotalNs: Long,
+            frameTotalNs: Long,
+            maxDrawNs: Long,
+            maxFrameNs: Long,
+            targetNs: Long,
+            rendererStats: GlStarfieldRenderer.RendererStats
+        ) {
+            if (frameCount <= 0 || windowNs <= 0L) return
+            val actualFps = frameCount * 1_000_000_000.0 / windowNs.toDouble()
+            val targetFps = (1_000_000_000L / targetNs.coerceAtLeast(1L)).toInt()
+            Log.i(
+                TAG,
+                String.format(
+                    Locale.US,
+                    "perf fps=%.1f/%d request=%d cap=%d frameMs=%.2f/%.2f drawMs=%.2f/%.2f missed=%d quality=%.2f size=%dx%d powerSave=%s stars=%d/%d/%d planets=%d flybys=%d/%d/%d flybyPlanets=%d dust=%d nebulas=%d comets=%d blackHoles=%d lenses=%d",
+                    actualFps,
+                    targetFps,
+                    requestedFrameRate(),
+                    platformFrameCapFps,
+                    nsToMs(frameTotalNs / frameCount),
+                    nsToMs(maxFrameNs),
+                    nsToMs(drawTotalNs / frameCount),
+                    nsToMs(maxDrawNs),
+                    missedFrames,
+                    rendererStats.qualityScale,
+                    width,
+                    height,
+                    powerSave,
+                    rendererStats.visibleStars,
+                    rendererStats.renderedStars,
+                    rendererStats.configuredStars,
+                    rendererStats.visiblePlanets,
+                    rendererStats.visibleFlybySystems,
+                    rendererStats.renderedFlybySystems,
+                    rendererStats.configuredFlybySystems,
+                    rendererStats.visibleFlybyPlanets,
+                    rendererStats.visibleDust,
+                    rendererStats.visibleNebulas,
+                    rendererStats.visibleComets,
+                    rendererStats.activeBlackHoles,
+                    rendererStats.activeBlackHoleLenses
+                )
+            )
+        }
+
+        private fun nsToMs(ns: Long): Double = ns / 1_000_000.0
+
+        private fun nextPerformanceScale(
+            actualFps: Double,
+            targetFps: Int,
+            averageDrawNs: Long,
+            targetNs: Long,
+            missedFrames: Int,
+            frameCount: Int
+        ): Float {
+            if (!adaptiveQuality || frameCount <= 0) return 1f
+            val drawLoad = averageDrawNs.toDouble() / targetNs.coerceAtLeast(1L).toDouble()
+            val missRatio = missedFrames.toDouble() / frameCount.toDouble()
+            val next = when {
+                drawLoad > 1.45 || actualFps < targetFps * 0.78 -> performanceScale - 0.08f
+                drawLoad > 1.10 || missRatio > 0.30 -> performanceScale - 0.04f
+                drawLoad < 0.72 && missRatio < 0.04 && actualFps >= targetFps * 0.92 -> performanceScale + 0.04f
+                drawLoad < 0.84 && missRatio < 0.12 -> performanceScale + 0.02f
+                else -> performanceScale
+            }
+            return next.coerceIn(MIN_PERFORMANCE_SCALE, 1f)
+        }
+
+        private fun requestedPerformanceScale(): Float {
+            return if (adaptiveQuality) performanceScale else 1f
+        }
+
+        private fun updatePlatformFrameCap(
+            actualFps: Double,
+            requestedFps: Int,
+            targetFps: Int,
+            currentRenderer: GlStarfieldRenderer
+        ): Boolean {
+            if (!adaptiveQuality || requestedFps <= 60 || targetFps <= 60) {
+                frameCapProbeWindows = 0
+                return false
+            }
+            val looksLikeSixtyHzSurface = actualFps in 54.0..68.0
+            val qualityBottomedOut = performanceScale <= MIN_PERFORMANCE_SCALE + 0.01f
+            if (looksLikeSixtyHzSurface && qualityBottomedOut) {
+                frameCapProbeWindows++
+                if (frameCapProbeWindows >= 2) {
+                    platformFrameCapFps = 60
+                    frameCapProbeWindows = 0
+                    frameRateHintFps = 0
+                    performanceScale = 1f
+                    currentRenderer.setPerformanceScale(requestedPerformanceScale())
+                    Log.i(TAG, "Using stable 60 FPS fallback; requested $requestedFps FPS is not being delivered by the wallpaper surface")
+                    return true
+                }
+            } else if (actualFps >= requestedFps * 0.88) {
+                frameCapProbeWindows = 0
+                if (platformFrameCapFps != 0) {
+                    platformFrameCapFps = 0
+                    frameRateHintFps = 0
+                    Log.i(TAG, "Cleared wallpaper surface FPS fallback")
+                }
+            } else {
+                frameCapProbeWindows = 0
+            }
+            return false
+        }
+
+        private fun clearPlatformFrameCap() {
+            platformFrameCapFps = 0
+            frameCapProbeWindows = 0
+            frameRateHintFps = 0
+        }
+
+        private fun requestedFrameRate(): Int {
+            return StarfieldPrefs.effectiveFps(prefs, powerSave).coerceAtLeast(1)
+        }
+
+        private fun activeFrameRate(): Int {
+            val requested = requestedFrameRate()
+            val cap = platformFrameCapFps
+            return if (cap in 1 until requested) cap else requested
+        }
+
         private fun targetFrameNs(): Long {
-            val fps = StarfieldPrefs.effectiveFps(prefs, powerSave).coerceAtLeast(1)
+            val fps = activeFrameRate()
             return (1_000_000_000L / fps).coerceAtLeast(1L)
+        }
+
+        private fun applyFrameRateHint() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+            val fps = activeFrameRate()
+            if (fps == frameRateHintFps) return
+            try {
+                surface.setFrameRate(fps.toFloat(), Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                frameRateHintFps = fps
+                Log.i(TAG, "Requested wallpaper surface frame rate: $fps FPS")
+            } catch (t: Throwable) {
+                frameRateHintFps = fps
+                Log.w(TAG, "Unable to request wallpaper surface frame rate: $fps FPS", t)
+            }
         }
 
         private fun sleepQuietly(ms: Long) {
@@ -275,6 +524,7 @@ class StarfieldWallpaperService : WallpaperService() {
                 renderer = GlStarfieldRenderer(appContext).also {
                     it.init()
                     it.resize(width, height)
+                    it.setPerformanceScale(requestedPerformanceScale())
                 }
                 settingsReloadRequested = true
             }
