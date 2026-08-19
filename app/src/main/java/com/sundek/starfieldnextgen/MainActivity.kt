@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -20,6 +21,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.google.android.material.button.MaterialButton
 import com.sundek.starfieldnextgen.render.GlStarfieldRenderer
+import com.sundek.starfieldnextgen.settings.PreviewPresentation
 import com.sundek.starfieldnextgen.settings.StarfieldPrefs
 import com.sundek.starfieldnextgen.settings.WallpaperSettingsActivity
 import com.sundek.starfieldnextgen.wallpaper.StarfieldWallpaperService
@@ -28,11 +30,18 @@ import javax.microedition.khronos.opengles.GL10
 
 class MainActivity : Activity() {
     private lateinit var previewView: StarfieldPreviewView
+    private lateinit var controlPanelView: LinearLayout
+    private var previewToast: Toast? = null
+    private val showcaseUiHandler = Handler(Looper.getMainLooper())
+    private val restoreControlsAfterShowcase = Runnable {
+        if (::controlPanelView.isInitialized) controlPanelView.visibility = View.VISIBLE
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        previewView = StarfieldPreviewView(this)
+        previewView = StarfieldPreviewView(this, ::showPreviewPresentation)
+        controlPanelView = controlPanel()
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.rgb(5, 7, 13))
             addView(
@@ -42,19 +51,70 @@ class MainActivity : Activity() {
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
             )
-            addView(controlPanel(), panelLayoutParams())
+            addView(controlPanelView, panelLayoutParams())
         }
         setContentView(root)
     }
 
+    override fun onStart() {
+        super.onStart()
+        previewView.onHostStart()
+    }
+
     override fun onResume() {
         super.onResume()
-        previewView.onResume()
+        showcaseUiHandler.removeCallbacks(restoreControlsAfterShowcase)
+        controlPanelView.visibility = if (
+            StarfieldPrefs.previewAllSessionActive(StarfieldPrefs.prefs(this))
+        ) {
+            View.GONE
+        } else {
+            View.VISIBLE
+        }
+        previewView.onHostResume()
     }
 
     override fun onPause() {
-        previewView.onPause()
+        previewView.onHostPause()
+        showcaseUiHandler.removeCallbacks(restoreControlsAfterShowcase)
+        previewToast?.cancel()
+        previewToast = null
         super.onPause()
+    }
+
+    override fun onStop() {
+        previewView.onHostStop()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        showcaseUiHandler.removeCallbacks(restoreControlsAfterShowcase)
+        previewToast?.cancel()
+        previewToast = null
+        super.onDestroy()
+    }
+
+    private fun showPreviewPresentation(presentation: PreviewPresentation) {
+        controlPanelView.visibility = View.GONE
+        showcaseUiHandler.removeCallbacks(restoreControlsAfterShowcase)
+        if (presentation.sequencePosition != null && presentation.sequenceTotal != null) {
+            if (presentation.sequencePosition == presentation.sequenceTotal) {
+                // The durable queue closes as soon as its final frame is acknowledged,
+                // but the renderer intentionally holds that last morphology for twelve
+                // more seconds. Keep the canvas immersive through the full hold.
+                showcaseUiHandler.postDelayed(restoreControlsAfterShowcase, 12_150L)
+            }
+        } else {
+            // Individual previews remain active longer, but a short uncluttered reveal
+            // makes the selected morphology easy to inspect before controls return.
+            showcaseUiHandler.postDelayed(restoreControlsAfterShowcase, 5_000L)
+        }
+        previewToast?.cancel()
+        previewToast = Toast.makeText(
+            this,
+            presentation.announcementText,
+            Toast.LENGTH_LONG
+        ).also { it.show() }
     }
 
     private fun controlPanel(): LinearLayout {
@@ -130,13 +190,17 @@ class MainActivity : Activity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    private class StarfieldPreviewView(context: Context) : GLSurfaceView(context),
+    private class StarfieldPreviewView(
+        context: Context,
+        onPreviewPresented: (PreviewPresentation) -> Unit
+    ) : GLSurfaceView(context),
         SharedPreferences.OnSharedPreferenceChangeListener {
         private val handler = Handler(Looper.getMainLooper())
         private val prefs = StarfieldPrefs.prefs(context.applicationContext)
         private val powerManager = context.applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager
-        private var active = false
+        @Volatile private var active = false
         private var prefsRegistered = false
+        private var glLifecyclePaused = false
         private val frameTick = object : Runnable {
             override fun run() {
                 if (!active) return
@@ -148,14 +212,28 @@ class MainActivity : Activity() {
         init {
             setEGLContextClientVersion(2)
             setEGLConfigChooser(8, 8, 8, 8, 0, 0)
-            setRenderer(PreviewRenderer(context.applicationContext))
+            // Preserve compiled programs across genuine background/foreground cycles.
+            // The in-app Settings screen is translucent and only pauses the frame ticker,
+            // so its common round trip keeps both this context and its SurfaceView alive.
+            setPreserveEGLContextOnPause(true)
+            setRenderer(
+                PreviewRenderer(
+                    context = context.applicationContext,
+                    canAcknowledgePresentation = { active && isAttachedToWindow },
+                    onPreviewPresented = { presentation ->
+                        handler.post {
+                            if (active && isAttachedToWindow) {
+                                onPreviewPresented(presentation)
+                            }
+                        }
+                    }
+                )
+            )
             renderMode = RENDERMODE_WHEN_DIRTY
         }
 
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
-            registerPrefsListener()
-            startTicker()
         }
 
         override fun onDetachedFromWindow() {
@@ -164,16 +242,26 @@ class MainActivity : Activity() {
             super.onDetachedFromWindow()
         }
 
-        override fun onResume() {
+        fun onHostStart() {
+            if (!glLifecyclePaused) return
             super.onResume()
+            glLifecyclePaused = false
+        }
+
+        fun onHostResume() {
             registerPrefsListener()
             startTicker()
         }
 
-        override fun onPause() {
+        fun onHostPause() {
             stopTicker()
             unregisterPrefsListener()
+        }
+
+        fun onHostStop() {
+            if (glLifecyclePaused) return
             super.onPause()
+            glLifecyclePaused = true
         }
 
         override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
@@ -218,33 +306,50 @@ class MainActivity : Activity() {
         }
     }
 
-    private class PreviewRenderer(context: Context) : GLSurfaceView.Renderer {
-        private val renderer = GlStarfieldRenderer(context)
+    private class PreviewRenderer(
+        context: Context,
+        private val canAcknowledgePresentation: () -> Boolean,
+        private val onPreviewPresented: (PreviewPresentation) -> Unit
+    ) : GLSurfaceView.Renderer {
+        private val appContext = context.applicationContext
+        private var renderer: GlStarfieldRenderer? = null
         private var startNs = 0L
         private var lastFrameNs = 0L
         private var nextSettingsReloadNs = 0L
+        private var previousFrameDrawn = false
 
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
             startNs = System.nanoTime()
             lastFrameNs = 0L
-            renderer.init()
-            renderer.reloadSettings()
+            nextSettingsReloadNs = 0L
+            previousFrameDrawn = false
+            // A resumed GLSurfaceView may have a brand-new EGL context. Never reuse
+            // program or texture handles that belonged to the previous context.
+            renderer = GlStarfieldRenderer(appContext, allowPreviewTestRequests = true).also {
+                it.init()
+                it.reloadSettings()
+            }
         }
 
         override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
-            renderer.resize(width, height)
+            renderer?.resize(width, height)
         }
 
         override fun onDrawFrame(gl: GL10?) {
+            val currentRenderer = renderer ?: return
+            if (previousFrameDrawn && canAcknowledgePresentation()) {
+                currentRenderer.onFramePresented()?.let(onPreviewPresented)
+            }
             val nowNs = System.nanoTime()
             if (nowNs >= nextSettingsReloadNs) {
-                renderer.reloadSettings()
+                currentRenderer.reloadSettings()
                 nextSettingsReloadNs = nowNs + 500_000_000L
             }
             val dt = if (lastFrameNs == 0L) 1f / 18f else (nowNs - lastFrameNs) / 1_000_000_000f
             lastFrameNs = nowNs
             val timeSeconds = (nowNs - startNs) / 1_000_000_000f
-            renderer.draw(dt, timeSeconds)
+            currentRenderer.draw(dt, timeSeconds)
+            previousFrameDrawn = true
         }
     }
 }

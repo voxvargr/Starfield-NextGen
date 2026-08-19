@@ -9,4 +9,16 @@
         <item name="colorPrimary">@color/starfield_accent</item>
         <item name="colorSecondary">@color/starfield_accent</item>
     </style>
+
+    <!--
+        Settings paints its own opaque dark ScrollView, but a translucent window keeps
+        MainActivity in STARTED state underneath it. That lets the in-app preview stop
+        requesting frames without synchronously pausing or rebuilding its SurfaceView.
+    -->
+    <style name="Theme.StarfieldWallpaper.Settings" parent="Theme.StarfieldWallpaper">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
 </resources>

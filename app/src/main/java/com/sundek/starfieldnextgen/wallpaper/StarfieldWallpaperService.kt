@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.opengl.EGL14
 import android.opengl.EGLConfig
@@ -16,7 +18,9 @@ import android.service.wallpaper.WallpaperService
 import android.util.Log
 import android.view.Surface
 import android.view.SurfaceHolder
+import android.widget.Toast
 import com.sundek.starfieldnextgen.render.GlStarfieldRenderer
+import com.sundek.starfieldnextgen.settings.PreviewPresentation
 import com.sundek.starfieldnextgen.settings.StarfieldPrefs
 import java.util.Locale
 
@@ -25,7 +29,9 @@ class StarfieldWallpaperService : WallpaperService() {
 
     private inner class StarfieldEngine : Engine(), SharedPreferences.OnSharedPreferenceChangeListener {
         private val prefs = StarfieldPrefs.prefs(this@StarfieldWallpaperService)
+        private val mainHandler = Handler(Looper.getMainLooper())
         private var renderThread: GlWallpaperThread? = null
+        private var previewToast: Toast? = null
         private var visible = false
         private var lastWidth = 1
         private var lastHeight = 1
@@ -63,16 +69,22 @@ class StarfieldWallpaperService : WallpaperService() {
                 // Some launchers keep the applied engine alive while settings are changed in preview,
                 // so force a fresh preference read whenever the real wallpaper becomes visible again.
                 renderThread?.requestSettingsReload()
+            } else {
+                clearPreviewAnnouncement()
             }
         }
 
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
             stopRenderThread()
+            clearPreviewAnnouncement()
             super.onSurfaceDestroyed(holder)
         }
 
         override fun onDestroy() {
             stopRenderThread()
+            mainHandler.removeCallbacksAndMessages(null)
+            previewToast?.cancel()
+            previewToast = null
             prefs.unregisterOnSharedPreferenceChangeListener(this)
             unregisterPowerReceiver()
             super.onDestroy()
@@ -87,7 +99,9 @@ class StarfieldWallpaperService : WallpaperService() {
             renderThread = GlWallpaperThread(
                 appContext = this@StarfieldWallpaperService.applicationContext,
                 surface = surface,
-                prefs = prefs
+                prefs = prefs,
+                allowPreviewTestRequests = isPreview,
+                onPreviewPresented = ::showPreviewPresentation
             ).also {
                 it.setSize(lastWidth, lastHeight)
                 it.setPaused(!visible)
@@ -105,6 +119,24 @@ class StarfieldWallpaperService : WallpaperService() {
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
             }
+        }
+
+        private fun showPreviewPresentation(presentation: PreviewPresentation) {
+            mainHandler.post {
+                if (!visible) return@post
+                previewToast?.cancel()
+                previewToast = Toast.makeText(
+                    this@StarfieldWallpaperService.applicationContext,
+                    presentation.announcementText,
+                    Toast.LENGTH_LONG
+                ).also { it.show() }
+            }
+        }
+
+        private fun clearPreviewAnnouncement() {
+            mainHandler.removeCallbacksAndMessages(null)
+            previewToast?.cancel()
+            previewToast = null
         }
 
         private fun registerPowerReceiver() {
@@ -137,7 +169,9 @@ class StarfieldWallpaperService : WallpaperService() {
     private class GlWallpaperThread(
         private val appContext: android.content.Context,
         private val surface: Surface,
-        private val prefs: SharedPreferences
+        private val prefs: SharedPreferences,
+        private val allowPreviewTestRequests: Boolean,
+        private val onPreviewPresented: (PreviewPresentation) -> Unit
     ) : Thread("StarfieldNextGen-OpenGL") {
         private companion object {
             const val TAG = "GlWallpaperThread"
@@ -145,6 +179,10 @@ class StarfieldWallpaperService : WallpaperService() {
             const val STATS_LOG_NS = 3_000_000_000L
             const val FRAME_MISS_TOLERANCE_NS = 1_000_000L
             const val MIN_PERFORMANCE_SCALE = 0.70f
+            // A preview request may arrive while "pause in power saver" is active. Keep the
+            // preview engine awake after the request is consumed so the forced object remains
+            // visible instead of presenting a single frame and immediately returning to idle.
+            const val PREVIEW_OBJECT_POWER_OVERRIDE_NS = 29_000_000_000L
         }
 
         @Volatile private var running = true
@@ -207,11 +245,25 @@ class StarfieldWallpaperService : WallpaperService() {
             var statsFrameTotalNs = 0L
             var statsMaxDrawNs = 0L
             var statsMaxFrameNs = 0L
+            var previewObjectPowerOverrideUntilNs = 0L
             try {
                 while (running) {
+                    val loopNowNs = System.nanoTime()
+                    // previewObjectRequested() also recognizes the legacy supernova and pulsar
+                    // flags, so old settings screens retain the same wake-up behavior.
+                    val previewObjectPending = allowPreviewTestRequests &&
+                        StarfieldPrefs.previewObjectRequested(prefs) != null
+                    if (!paused && previewObjectPending) {
+                        previewObjectPowerOverrideUntilNs = maxOf(
+                            previewObjectPowerOverrideUntilNs,
+                            loopNowNs + PREVIEW_OBJECT_POWER_OVERRIDE_NS
+                        )
+                    }
+                    val previewObjectPowerOverride =
+                        allowPreviewTestRequests && loopNowNs < previewObjectPowerOverrideUntilNs
                     val shouldIdle = paused ||
                         !surface.isValid ||
-                        StarfieldPrefs.shouldPauseForPowerSave(prefs, powerSave)
+                        (StarfieldPrefs.shouldPauseForPowerSave(prefs, powerSave) && !previewObjectPowerOverride)
 
                     if (shouldIdle) {
                         statsWindowStartNs = 0L
@@ -232,7 +284,17 @@ class StarfieldWallpaperService : WallpaperService() {
                     }
                     idleSinceNs = 0L
 
-                    ensureGlResources()
+                    try {
+                        ensureGlResources()
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Unable to initialize OpenGL wallpaper resources; retrying", t)
+                        releaseGlResources()
+                        resizeRequested = true
+                        settingsReloadRequested = true
+                        lastFrameNs = 0L
+                        sleepQuietly(250L)
+                        continue
+                    }
                     applyFrameRateHint()
                     val currentRenderer = renderer ?: continue
 
@@ -289,13 +351,27 @@ class StarfieldWallpaperService : WallpaperService() {
                     currentRenderer.draw(dt, timeSeconds)
                     val drawElapsedNs = System.nanoTime() - drawStartNs
                     if (!EGL14.eglSwapBuffers(eglDisplay, eglSurface)) {
-                        Log.w(TAG, "eglSwapBuffers failed: 0x${Integer.toHexString(EGL14.eglGetError())}")
-                        sleepQuietly(20L)
+                        val eglError = EGL14.eglGetError()
+                        Log.w(TAG, "eglSwapBuffers failed: 0x${Integer.toHexString(eglError)}")
+                        // Any failed swap may leave the display, surface, or context in
+                        // an unusable state. Rebuild all three instead of spinning on it.
+                        releaseGlResources()
+                        resizeRequested = true
+                        settingsReloadRequested = true
+                        lastFrameNs = 0L
+                        sleepQuietly(200L)
+                    } else {
+                        if (running && !paused && surface.isValid) {
+                            currentRenderer.onFramePresented()?.let(onPreviewPresented)
+                        }
                     }
 
                     val frameElapsedNs = System.nanoTime() - frameStartNs
                     val targetNs = targetFrameNs()
-                    if (debugStats) {
+                    // Adaptive quality needs the same rolling frame window as optional
+                    // diagnostics. Keep measuring when logging is off so the default-on
+                    // quality controller can actually react to missed frames.
+                    if (debugStats || adaptiveQuality) {
                         if (statsWindowStartNs == 0L) statsWindowStartNs = frameStartNs
                         statsFrameCount++
                         statsDrawTotalNs += drawElapsedNs
@@ -320,17 +396,19 @@ class StarfieldWallpaperService : WallpaperService() {
                                 )
                             }
                             currentRenderer.setPerformanceScale(requestedPerformanceScale())
-                            logPerfStats(
-                                windowNs = windowNs,
-                                frameCount = statsFrameCount,
-                                missedFrames = statsMissedFrames,
-                                drawTotalNs = statsDrawTotalNs,
-                                frameTotalNs = statsFrameTotalNs,
-                                maxDrawNs = statsMaxDrawNs,
-                                maxFrameNs = statsMaxFrameNs,
-                                targetNs = targetNs,
-                                rendererStats = currentRenderer.snapshotStats()
-                            )
+                            if (debugStats) {
+                                logPerfStats(
+                                    windowNs = windowNs,
+                                    frameCount = statsFrameCount,
+                                    missedFrames = statsMissedFrames,
+                                    drawTotalNs = statsDrawTotalNs,
+                                    frameTotalNs = statsFrameTotalNs,
+                                    maxDrawNs = statsMaxDrawNs,
+                                    maxFrameNs = statsMaxFrameNs,
+                                    targetNs = targetNs,
+                                    rendererStats = currentRenderer.snapshotStats()
+                                )
+                            }
                             statsWindowStartNs = frameStartNs
                             statsFrameCount = 0
                             statsMissedFrames = 0
@@ -368,7 +446,7 @@ class StarfieldWallpaperService : WallpaperService() {
                 TAG,
                 String.format(
                     Locale.US,
-                    "perf fps=%.1f/%d request=%d cap=%d frameMs=%.2f/%.2f drawMs=%.2f/%.2f missed=%d quality=%.2f size=%dx%d powerSave=%s stars=%d/%d/%d planets=%d flybys=%d/%d/%d flybyPlanets=%d dust=%d nebulas=%d comets=%d blackHoles=%d lenses=%d",
+                    "perf fps=%.1f/%d request=%d cap=%d frameMs=%.2f/%.2f drawMs=%.2f/%.2f missed=%d quality=%.2f size=%dx%d powerSave=%s stars=%d/%d/%d planets=%d flybys=%d/%d/%d flybyPlanets=%d dust=%d nebulas=%d comets=%d blackHoles=%d lenses=%d supernovas=%d/%d pulsars=%d planetaryNebulas=%d flares=%d novae=%d eclipsing=%d deep=%d galaxies=%d clusters=%d/%d remnants=%d protostars=%d bow=%d wr=%d galaxyLenses=%d asteroids=%d rogues=%d extinction=%s resolved=%d/%d droppedBodies=%d",
                     actualFps,
                     targetFps,
                     requestedFrameRate(),
@@ -394,7 +472,29 @@ class StarfieldWallpaperService : WallpaperService() {
                     rendererStats.visibleNebulas,
                     rendererStats.visibleComets,
                     rendererStats.activeBlackHoles,
-                    rendererStats.activeBlackHoleLenses
+                    rendererStats.activeBlackHoleLenses,
+                    rendererStats.activeSupernovas,
+                    rendererStats.totalSupernovas,
+                    rendererStats.visiblePulsars,
+                    rendererStats.visiblePlanetaryNebulas,
+                    rendererStats.activeStellarFlares,
+                    rendererStats.activeNovae,
+                    rendererStats.visibleEclipsingBinaries,
+                    rendererStats.visibleDeepSkyObjects,
+                    rendererStats.visibleGalaxies,
+                    rendererStats.visibleOpenClusters,
+                    rendererStats.visibleGlobularClusters,
+                    rendererStats.visibleSupernovaRemnants,
+                    rendererStats.visibleProtostars,
+                    rendererStats.visibleBowShocks,
+                    rendererStats.visibleWolfRayetSystems,
+                    rendererStats.visibleGalaxyLenses,
+                    rendererStats.visibleAsteroids,
+                    rendererStats.visibleRoguePlanets,
+                    rendererStats.dustExtinctionActive,
+                    rendererStats.resolvedPlanets,
+                    rendererStats.resolvedComets,
+                    rendererStats.droppedResolvedBodies
                 )
             )
         }
@@ -521,7 +621,7 @@ class StarfieldWallpaperService : WallpaperService() {
                 resizeRequested = true
             }
             if (renderer == null) {
-                renderer = GlStarfieldRenderer(appContext).also {
+                renderer = GlStarfieldRenderer(appContext, allowPreviewTestRequests).also {
                     it.init()
                     it.resize(width, height)
                     it.setPerformanceScale(requestedPerformanceScale())
