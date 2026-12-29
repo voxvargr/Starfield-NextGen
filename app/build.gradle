@@ -26,7 +26,13 @@ android {
 
     signingConfigs {
         debug {
-            if (existingSigningStore) { storeFile file(existingSigningStore) }
+            if (existingSigningStore) {
+                def existingKey = file(existingSigningStore)
+                if (!existingKey.isFile()) {
+                    throw new GradleException('The existing signing key is unavailable; refusing to generate a replacement.')
+                }
+                storeFile existingKey
+            }
         }
     }
 
