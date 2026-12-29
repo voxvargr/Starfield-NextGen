@@ -5,3 +5,22 @@
 /build/
 /app/build/
 *.iml
+
+# Shared Android APK release automation
+**/build/
+local.properties
+key.properties
+keystore.properties
+signing.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+.env
+.env.*
+.codex-attachments/
+.codex-remote-attachments/
+*.apk
+*.aab
