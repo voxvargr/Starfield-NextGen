@@ -1,7 +1,6 @@
 package com.sundek.starfieldnextgen.render
 
 import android.opengl.GLES20
-import android.util.Log
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -69,7 +68,6 @@ class ResolvedBodyRenderer {
         const val MAX_PLANETS = 48
         const val MAX_COMETS = 8
 
-        private const val TAG = "ResolvedBodyRenderer"
         private const val FLOAT_SIZE_BYTES = 4
         private const val VERTICES_PER_QUAD = 6
         private const val PLANET_FLOATS_PER_VERTEX = 16
@@ -366,10 +364,9 @@ class ResolvedBodyRenderer {
     private var cometParamsHandle = -1
 
     /** Creates shaders. Must be called with the wallpaper's GL context current. */
-    fun init() {
+    fun init(includeComets: Boolean) {
         release()
         planetProgram = createProgram(PLANET_VERTEX_SHADER, PLANET_FRAGMENT_SHADER)
-        cometProgram = createProgram(COMET_VERTEX_SHADER, COMET_FRAGMENT_SHADER)
 
         planetPositionHandle = GLES20.glGetAttribLocation(planetProgram, "a_Position")
         planetLocalHandle = GLES20.glGetAttribLocation(planetProgram, "a_Local")
@@ -377,6 +374,8 @@ class ResolvedBodyRenderer {
         planetLightTypeSeedHandle = GLES20.glGetAttribLocation(planetProgram, "a_LightTypeSeed")
         planetOptionsHandle = GLES20.glGetAttribLocation(planetProgram, "a_Options")
 
+        if (!includeComets) return
+        cometProgram = createProgram(COMET_VERTEX_SHADER, COMET_FRAGMENT_SHADER)
         cometPositionHandle = GLES20.glGetAttribLocation(cometProgram, "a_Position")
         cometLocalHandle = GLES20.glGetAttribLocation(cometProgram, "a_Local")
         cometParamsHandle = GLES20.glGetAttribLocation(cometProgram, "a_Params")
@@ -618,12 +617,12 @@ class ResolvedBodyRenderer {
         frameOpen = false
         stats.drawnCometVertices = 0
         stats.drawnPlanetVertices = 0
-        if (planetProgram == 0 || cometProgram == 0) return
+        if (planetProgram == 0 || (planetVertexCount == 0 && cometVertexCount == 0)) return
 
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
 
-        if (cometVertexCount > 0) {
+        if (cometProgram != 0 && cometVertexCount > 0) {
             cometBuffer.flip()
             GLES20.glUseProgram(cometProgram)
             bindAttribute(cometPositionHandle, 2, COMET_FLOATS_PER_VERTEX, 0, cometBuffer)
@@ -762,45 +761,5 @@ class ResolvedBodyRenderer {
         return ByteBuffer.allocateDirect(floatCount * FLOAT_SIZE_BYTES)
             .order(ByteOrder.nativeOrder())
             .asFloatBuffer()
-    }
-
-    private fun createProgram(vertexSource: String, fragmentSource: String): Int {
-        val vertexShader = compileShader(GLES20.GL_VERTEX_SHADER, vertexSource)
-        val fragmentShader = try {
-            compileShader(GLES20.GL_FRAGMENT_SHADER, fragmentSource)
-        } catch (error: RuntimeException) {
-            GLES20.glDeleteShader(vertexShader)
-            throw error
-        }
-        val program = GLES20.glCreateProgram()
-        GLES20.glAttachShader(program, vertexShader)
-        GLES20.glAttachShader(program, fragmentShader)
-        GLES20.glLinkProgram(program)
-        val linkStatus = IntArray(1)
-        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linkStatus, 0)
-        GLES20.glDeleteShader(vertexShader)
-        GLES20.glDeleteShader(fragmentShader)
-        if (linkStatus[0] == 0) {
-            val log = GLES20.glGetProgramInfoLog(program)
-            GLES20.glDeleteProgram(program)
-            Log.e(TAG, "Program link failed: $log")
-            throw RuntimeException("OpenGL program link failed: $log")
-        }
-        return program
-    }
-
-    private fun compileShader(type: Int, source: String): Int {
-        val shader = GLES20.glCreateShader(type)
-        GLES20.glShaderSource(shader, source)
-        GLES20.glCompileShader(shader)
-        val compileStatus = IntArray(1)
-        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, compileStatus, 0)
-        if (compileStatus[0] == 0) {
-            val log = GLES20.glGetShaderInfoLog(shader)
-            GLES20.glDeleteShader(shader)
-            Log.e(TAG, "Shader compile failed: $log")
-            throw RuntimeException("OpenGL shader compile failed: $log")
-        }
-        return shader
     }
 }

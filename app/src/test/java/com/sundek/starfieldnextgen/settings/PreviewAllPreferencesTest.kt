@@ -9,6 +9,41 @@ import org.junit.Test
 
 class PreviewAllPreferencesTest {
     @Test
+    fun readingHighDensitySettingsDoesNotRewriteTheSlider() {
+        val prefs = FakeSharedPreferences()
+        for (count in listOf(8200, 9000, 11999, 12000)) {
+            prefs.edit().putInt(StarfieldPrefs.KEY_STAR_COUNT, count).apply()
+            assertEquals(count, StarfieldPrefs.read(prefs).starCount)
+            assertEquals(count, prefs.getInt(StarfieldPrefs.KEY_STAR_COUNT, -1))
+        }
+    }
+
+    @Test
+    fun comfortSettingsKeepManualPreviewsAndExplicitZeroGalaxyDensity() {
+        val prefs = FakeSharedPreferences()
+        val fresh = StarfieldPrefs.read(prefs)
+        assertTrue(fresh.deepSkyAmount > 0f)
+        assertEquals(ResolvedBodyDetail.AUTO, fresh.resolvedBodyDetail)
+        prefs.edit()
+            .putInt(StarfieldPrefs.KEY_DEEP_SKY_AMOUNT, 0)
+            .putString(StarfieldPrefs.KEY_RESOLVED_BODY_DETAIL, StarfieldPrefs.RESOLVED_BODY_DETAIL_OFF)
+            .putInt(StarfieldPrefs.KEY_BACKGROUND_BRIGHTNESS, 65)
+            .putBoolean(StarfieldPrefs.KEY_REDUCED_MOTION, true)
+            .putBoolean(StarfieldPrefs.KEY_BRIGHT_EVENTS, false)
+            .putBoolean(StarfieldPrefs.KEY_ECONOMICAL_CLOUDS, true)
+            .apply()
+        assertTrue(StarfieldPrefs.armPreviewObject(prefs, PreviewObject.PULSAR))
+        val scene = StarfieldPrefs.read(prefs)
+        assertEquals(0f, scene.deepSkyAmount, 0f)
+        assertEquals(ResolvedBodyDetail.OFF, scene.resolvedBodyDetail)
+        assertEquals(0.65f, scene.backgroundBrightness, 0.001f)
+        assertTrue(scene.reducedMotion)
+        assertFalse(scene.brightEvents)
+        assertTrue(scene.economicalClouds)
+        assertEquals(PreviewObject.PULSAR, StarfieldPrefs.previewObjectRequested(prefs))
+    }
+
+    @Test
     fun originalSupernovaAndPulsarPreviewsRetainSingleRequestSemantics() {
         val prefs = FakeSharedPreferences()
 

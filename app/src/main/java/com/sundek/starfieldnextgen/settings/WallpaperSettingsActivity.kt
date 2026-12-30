@@ -8,10 +8,12 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.text.InputType
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -22,12 +24,32 @@ import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.slider.Slider
 import com.google.android.material.switchmaterial.SwitchMaterial
+import com.starfieldwallpaper.app.R
+import com.sundek.starfieldnextgen.padForSystemBars
 import com.sundek.starfieldnextgen.wallpaper.StarfieldWallpaperService
 import org.json.JSONArray
 import org.json.JSONObject
 
 class WallpaperSettingsActivity : Activity() {
     private val prefs by lazy { StarfieldPrefs.prefs(this) }
+
+    private val sliderHandler = Handler(Looper.getMainLooper())
+    private val pendingValues = mutableMapOf<String, Int>()
+    private val saveSliders = Runnable { flushSliders() }
+
+    private fun flushSliders() {
+        sliderHandler.removeCallbacks(saveSliders)
+        if (pendingValues.isEmpty()) return
+        val editor = prefs.edit()
+        pendingValues.forEach { (key, value) -> editor.putInt(key, value) }
+        pendingValues.clear()
+        editor.apply()
+    }
+
+    override fun onPause() {
+        flushSliders()
+        super.onPause()
+    }
 
     private data class Preset(
         val name: String,
@@ -41,7 +63,7 @@ class WallpaperSettingsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        title = "Starfield Settings"
+        title = getString(R.string.settings_title)
         StarfieldPrefs.read(this)
 
         val scroll = ScrollView(this).apply {
@@ -54,65 +76,74 @@ class WallpaperSettingsActivity : Activity() {
             setPadding(dp(18), dp(18), dp(18), dp(24))
         }
 
-        root.addView(header("Starfield Settings"))
-        root.addView(topActionButton("Open Live Preview") { openWallpaperPreview() })
-        root.addView(section("Presets") {
+        root.addView(header(getString(R.string.settings_title)))
+        root.addView(topActionButton(getString(R.string.label_open_live_preview)) { openWallpaperPreview() })
+        root.addView(section(getString(R.string.label_presets)) {
             addView(presetRow())
         })
-        root.addView(section("Astronomy") {
+        root.addView(section(getString(R.string.label_comfort)) {
+            addView(intSlider(getString(R.string.label_background_brightness), StarfieldPrefs.KEY_BACKGROUND_BRIGHTNESS, 0, 100, 100, "%"))
+            addView(switchRow(getString(R.string.label_reduced_motion), StarfieldPrefs.KEY_REDUCED_MOTION, false))
+            addView(switchRow(getString(R.string.label_spontaneous_supernovas_and_pulsars), StarfieldPrefs.KEY_BRIGHT_EVENTS, true))
+            addView(note(getString(R.string.comfort_note)))
+        })
+        root.addView(section(getString(R.string.label_astronomy)) {
             addView(astronomyStyleSelector())
+            addView(intSlider(getString(R.string.label_galaxy_density), StarfieldPrefs.KEY_DEEP_SKY_AMOUNT, 0, 100, StarfieldPrefs.DEFAULT_DEEP_SKY_AMOUNT_PERCENT, "%"))
+            addView(resolvedBodyDetailSelector())
             if (AstronomyFeatureGate.EXTENDED_OBJECTS_ENABLED) {
-                addView(intSlider("Deep-sky amount", StarfieldPrefs.KEY_DEEP_SKY_AMOUNT, 0, 100, StarfieldPrefs.DEFAULT_DEEP_SKY_AMOUNT_PERCENT, "%"))
-                addView(resolvedBodyDetailSelector())
-                addView(intSlider("Foreground encounter frequency", StarfieldPrefs.KEY_FOREGROUND_ENCOUNTER_FREQUENCY, 0, 100, StarfieldPrefs.DEFAULT_FOREGROUND_ENCOUNTER_FREQUENCY_PERCENT, "%"))
+                addView(intSlider(getString(R.string.label_foreground_encounter_frequency), StarfieldPrefs.KEY_FOREGROUND_ENCOUNTER_FREQUENCY, 0, 100, StarfieldPrefs.DEFAULT_FOREGROUND_ENCOUNTER_FREQUENCY_PERCENT, "%"))
             }
         })
-        root.addView(section("Performance") {
+        root.addView(section(getString(R.string.label_performance)) {
             addView(fpsSelector())
+            addView(note(getString(R.string.rate_note)))
+            addView(switchRow(getString(R.string.label_half_resolution_background), StarfieldPrefs.KEY_ECONOMICAL_CLOUDS, false))
             addView(powerSaveSelector())
-            addView(switchRow("Adaptive quality", StarfieldPrefs.KEY_ADAPTIVE_QUALITY, StarfieldPrefs.DEFAULT_ADAPTIVE_QUALITY))
-            addView(switchRow("Performance stats in logcat", StarfieldPrefs.KEY_DEBUG_STATS, StarfieldPrefs.DEFAULT_DEBUG_STATS))
+            addView(switchRow(getString(R.string.label_adaptive_quality), StarfieldPrefs.KEY_ADAPTIVE_QUALITY, StarfieldPrefs.DEFAULT_ADAPTIVE_QUALITY))
+            addView(switchRow(getString(R.string.label_performance_stats_in_logcat), StarfieldPrefs.KEY_DEBUG_STATS, StarfieldPrefs.DEFAULT_DEBUG_STATS))
         })
-        root.addView(section("Space Density") {
-            addView(intSlider("Star density", StarfieldPrefs.KEY_STAR_COUNT, StarfieldPrefs.MIN_STAR_COUNT, StarfieldPrefs.MAX_STAR_COUNT, StarfieldPrefs.DEFAULT_STAR_COUNT, " stars"))
-            addView(intSlider("Galactic plane band", StarfieldPrefs.KEY_GALACTIC_PLANE, 0, 100, StarfieldPrefs.DEFAULT_GALACTIC_PLANE_PERCENT, "%"))
-            addView(intSlider("Warp particles", StarfieldPrefs.KEY_INTERSTELLAR_DUST, 0, 100, StarfieldPrefs.DEFAULT_INTERSTELLAR_DUST_PERCENT, "%"))
-            addView(intSlider("Star clusters", StarfieldPrefs.KEY_STAR_CLUSTERS, 0, 100, StarfieldPrefs.DEFAULT_STAR_CLUSTER_PERCENT, "%"))
+        root.addView(section(getString(R.string.label_space_density)) {
+            addView(intSlider(getString(R.string.label_star_density), StarfieldPrefs.KEY_STAR_COUNT, StarfieldPrefs.MIN_STAR_COUNT, StarfieldPrefs.MAX_STAR_COUNT, StarfieldPrefs.DEFAULT_STAR_COUNT, " stars"))
+            addView(intSlider(getString(R.string.label_galactic_plane_band), StarfieldPrefs.KEY_GALACTIC_PLANE, 0, 100, StarfieldPrefs.DEFAULT_GALACTIC_PLANE_PERCENT, "%"))
+            addView(intSlider(getString(R.string.label_warp_particles), StarfieldPrefs.KEY_INTERSTELLAR_DUST, 0, 100, StarfieldPrefs.DEFAULT_INTERSTELLAR_DUST_PERCENT, "%"))
+            addView(intSlider(getString(R.string.label_star_clusters), StarfieldPrefs.KEY_STAR_CLUSTERS, 0, 100, StarfieldPrefs.DEFAULT_STAR_CLUSTER_PERCENT, "%"))
         })
-        root.addView(section("Flight Feel") {
-            addView(intSlider("Flight speed", StarfieldPrefs.KEY_FLIGHT_SPEED, 1, 100, StarfieldPrefs.DEFAULT_FLIGHT_SPEED_PERCENT, "%"))
-            addView(intSlider("Direction drift", StarfieldPrefs.KEY_STAR_DIRECTION_DRIFT, 0, 100, StarfieldPrefs.DEFAULT_STAR_DIRECTION_DRIFT_PERCENT, "%"))
+        root.addView(section(getString(R.string.label_flight_feel)) {
+            addView(intSlider(getString(R.string.label_flight_speed), StarfieldPrefs.KEY_FLIGHT_SPEED, 1, 100, StarfieldPrefs.DEFAULT_FLIGHT_SPEED_PERCENT, "%"))
+            addView(intSlider(getString(R.string.label_direction_drift), StarfieldPrefs.KEY_STAR_DIRECTION_DRIFT, 0, 100, StarfieldPrefs.DEFAULT_STAR_DIRECTION_DRIFT_PERCENT, "%"))
         })
-        root.addView(section("Solar-System Flybys") {
-            addView(intSlider("Close system frequency", StarfieldPrefs.KEY_SYSTEM_CHANCE, 0, 35, StarfieldPrefs.DEFAULT_SYSTEM_CHANCE_PERCENT, "%"))
-            addView(intSlider("Binary-star chance", StarfieldPrefs.KEY_BINARY_CHANCE, 0, 50, StarfieldPrefs.DEFAULT_BINARY_CHANCE_PERCENT, "%"))
-            addView(intSlider("Minimum planet brightness", StarfieldPrefs.KEY_PLANET_MIN_BRIGHTNESS, 0, 100, StarfieldPrefs.DEFAULT_PLANET_MIN_BRIGHTNESS_PERCENT, "%"))
-            addView(intSlider("Maximum planet brightness", StarfieldPrefs.KEY_PLANET_MAX_BRIGHTNESS, 10, 200, StarfieldPrefs.DEFAULT_PLANET_MAX_BRIGHTNESS_PERCENT, "%"))
+        root.addView(section(getString(R.string.label_solar_system_flybys)) {
+            addView(intSlider(getString(R.string.label_close_system_frequency), StarfieldPrefs.KEY_SYSTEM_CHANCE, 0, 35, StarfieldPrefs.DEFAULT_SYSTEM_CHANCE_PERCENT, "%"))
+            addView(intSlider(getString(R.string.label_binary_star_chance), StarfieldPrefs.KEY_BINARY_CHANCE, 0, 50, StarfieldPrefs.DEFAULT_BINARY_CHANCE_PERCENT, "%"))
+            addView(intSlider(getString(R.string.label_minimum_planet_brightness), StarfieldPrefs.KEY_PLANET_MIN_BRIGHTNESS, 0, 100, StarfieldPrefs.DEFAULT_PLANET_MIN_BRIGHTNESS_PERCENT, "%"))
+            addView(intSlider(getString(R.string.label_maximum_planet_brightness), StarfieldPrefs.KEY_PLANET_MAX_BRIGHTNESS, 10, 200, StarfieldPrefs.DEFAULT_PLANET_MAX_BRIGHTNESS_PERCENT, "%"))
         })
-        root.addView(section("Rare Events") {
+        root.addView(section(getString(R.string.label_rare_events)) {
             if (AstronomyFeatureGate.EXTENDED_OBJECTS_ENABLED) {
-                addView(switchRow("Occasional black holes", StarfieldPrefs.KEY_BLACK_HOLES, StarfieldPrefs.DEFAULT_BLACK_HOLES))
-                addView(intSlider("Black-hole chance", StarfieldPrefs.KEY_BLACK_HOLE_CHANCE, 0, 100, StarfieldPrefs.DEFAULT_BLACK_HOLE_CHANCE_PERCENT, "%"))
-                addView(intSlider("Comet frequency", StarfieldPrefs.KEY_COMET_FREQUENCY, 0, 100, StarfieldPrefs.DEFAULT_COMET_FREQUENCY_PERCENT, "%"))
+                addView(switchRow(getString(R.string.label_occasional_black_holes), StarfieldPrefs.KEY_BLACK_HOLES, StarfieldPrefs.DEFAULT_BLACK_HOLES))
+                addView(intSlider(getString(R.string.label_black_hole_chance), StarfieldPrefs.KEY_BLACK_HOLE_CHANCE, 0, 100, StarfieldPrefs.DEFAULT_BLACK_HOLE_CHANCE_PERCENT, "%"))
+                addView(intSlider(getString(R.string.label_comet_frequency), StarfieldPrefs.KEY_COMET_FREQUENCY, 0, 100, StarfieldPrefs.DEFAULT_COMET_FREQUENCY_PERCENT, "%"))
             }
             addView(previewActionsRow())
         })
-        root.addView(section("Nebulas") {
-            addView(switchRow("Random nebula clouds", StarfieldPrefs.KEY_NEBULAS, StarfieldPrefs.DEFAULT_NEBULAS))
-            addView(intSlider("Nebula amount", StarfieldPrefs.KEY_NEBULA_COUNT, 0, 20, StarfieldPrefs.DEFAULT_NEBULA_COUNT, " clouds"))
-            addView(intSlider("Nebula brightness", StarfieldPrefs.KEY_NEBULA_BRIGHTNESS, 1, 100, StarfieldPrefs.DEFAULT_NEBULA_BRIGHTNESS_PERCENT, "%"))
-            addView(intSlider("Nebula motion", StarfieldPrefs.KEY_NEBULA_MOTION, 0, 100, StarfieldPrefs.DEFAULT_NEBULA_MOTION_PERCENT, "%"))
-            addView(intSlider("Palette intensity", StarfieldPrefs.KEY_NEBULA_PALETTE_INTENSITY, 0, 100, StarfieldPrefs.DEFAULT_NEBULA_PALETTE_INTENSITY_PERCENT, "%"))
+        root.addView(section(getString(R.string.label_nebulas)) {
+            addView(switchRow(getString(R.string.label_random_nebula_clouds), StarfieldPrefs.KEY_NEBULAS, StarfieldPrefs.DEFAULT_NEBULAS))
+            addView(intSlider(getString(R.string.label_nebula_amount), StarfieldPrefs.KEY_NEBULA_COUNT, 0, 20, StarfieldPrefs.DEFAULT_NEBULA_COUNT, " clouds"))
+            addView(intSlider(getString(R.string.label_nebula_brightness), StarfieldPrefs.KEY_NEBULA_BRIGHTNESS, 1, 100, StarfieldPrefs.DEFAULT_NEBULA_BRIGHTNESS_PERCENT, "%"))
+            addView(intSlider(getString(R.string.label_nebula_motion), StarfieldPrefs.KEY_NEBULA_MOTION, 0, 100, StarfieldPrefs.DEFAULT_NEBULA_MOTION_PERCENT, "%"))
+            addView(intSlider(getString(R.string.label_palette_intensity), StarfieldPrefs.KEY_NEBULA_PALETTE_INTENSITY, 0, 100, StarfieldPrefs.DEFAULT_NEBULA_PALETTE_INTENSITY_PERCENT, "%"))
         })
-        root.addView(section("Visual Details") {
+        root.addView(section(getString(R.string.label_visual_details)) {
             addView(paletteSelector())
-            addView(intSlider("Star temperature", StarfieldPrefs.KEY_STAR_TEMPERATURE, -100, 100, StarfieldPrefs.DEFAULT_STAR_TEMPERATURE_PERCENT, "%"))
-            addView(switchRow("Subtle vignette", StarfieldPrefs.KEY_VIGNETTE, StarfieldPrefs.DEFAULT_VIGNETTE))
-            addView(switchRow("Motion trails", StarfieldPrefs.KEY_TRAILS, StarfieldPrefs.DEFAULT_TRAILS))
-            addView(switchRow("Faint orbit guide lines", StarfieldPrefs.KEY_ORBIT_LINES, StarfieldPrefs.DEFAULT_ORBIT_LINES))
-            addView(switchRow("Soft star glow", StarfieldPrefs.KEY_GLOW, StarfieldPrefs.DEFAULT_GLOW))
+            addView(intSlider(getString(R.string.label_star_temperature), StarfieldPrefs.KEY_STAR_TEMPERATURE, -100, 100, StarfieldPrefs.DEFAULT_STAR_TEMPERATURE_PERCENT, "%"))
+            addView(switchRow(getString(R.string.label_subtle_vignette), StarfieldPrefs.KEY_VIGNETTE, StarfieldPrefs.DEFAULT_VIGNETTE))
+            addView(switchRow(getString(R.string.label_motion_trails), StarfieldPrefs.KEY_TRAILS, StarfieldPrefs.DEFAULT_TRAILS))
+            addView(switchRow(getString(R.string.label_faint_orbit_guide_lines), StarfieldPrefs.KEY_ORBIT_LINES, StarfieldPrefs.DEFAULT_ORBIT_LINES))
+            addView(switchRow(getString(R.string.label_soft_star_glow), StarfieldPrefs.KEY_GLOW, StarfieldPrefs.DEFAULT_GLOW))
         })
 
+        scroll.padForSystemBars()
         scroll.addView(root)
         setContentView(scroll)
     }
@@ -125,7 +156,7 @@ class WallpaperSettingsActivity : Activity() {
         try {
             startActivity(intent)
         } catch (_: Exception) {
-            Toast.makeText(this, "Opening wallpaper picker.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.label_opening_wallpaper_picker), Toast.LENGTH_SHORT).show()
             openWallpaperChooser()
         }
     }
@@ -137,17 +168,17 @@ class WallpaperSettingsActivity : Activity() {
     private fun showPreviewObjectSelector() {
         val choices = AstronomyFeatureGate.enabledPreviewObjects
         AlertDialog.Builder(this)
-            .setTitle("Preview object")
+            .setTitle(getString(R.string.label_preview_object))
             .setItems(choices.map { it.displayLabel }.toTypedArray()) { _, which ->
                 armPreviewObject(choices[which])
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton(getString(R.string.label_cancel), null)
             .show()
     }
 
     private fun armPreviewObject(previewObject: PreviewObject) {
         if (!StarfieldPrefs.armPreviewObject(prefs, previewObject)) {
-            Toast.makeText(this, "Could not save the preview request", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.label_could_not_save_the_preview_request), Toast.LENGTH_SHORT).show()
             return
         }
         // Return to whichever preview opened Settings. The object-name Toast is emitted
@@ -160,18 +191,18 @@ class WallpaperSettingsActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             val choices = AstronomyFeatureGate.enabledPreviewObjects
             if (AstronomyFeatureGate.EXTENDED_OBJECTS_ENABLED) {
-                addView(previewActionButton("Preview object…") { showPreviewObjectSelector() })
+                addView(previewActionButton(getString(R.string.label_preview_object_dialog)) { showPreviewObjectSelector() })
             } else {
                 choices.forEach { previewObject ->
                     addView(
-                        previewActionButton("Preview ${previewObject.displayLabel}") {
+                        previewActionButton(getString(R.string.preview_object_label, previewObject.displayLabel)) {
                             armPreviewObject(previewObject)
                         }
                     )
                 }
             }
             if (AstronomyFeatureGate.PREVIEW_ALL_ENABLED) {
-                addView(previewActionButton("Preview all rare events") { armPreviewAllObjects() })
+                addView(previewActionButton(getString(R.string.label_preview_all_rare_events)) { armPreviewAllObjects() })
             }
         }
     }
@@ -188,7 +219,7 @@ class WallpaperSettingsActivity : Activity() {
 
     private fun armPreviewAllObjects() {
         if (!StarfieldPrefs.armPreviewAll(prefs)) {
-            Toast.makeText(this, "Could not save the preview-all request", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.label_could_not_save_the_preview_all_request), Toast.LENGTH_SHORT).show()
             return
         }
         finish()
@@ -228,22 +259,32 @@ class WallpaperSettingsActivity : Activity() {
         }
     }
 
+    private fun note(message: String) = TextView(this).apply {
+        text = message
+        textSize = 13f
+        setTextColor(Color.rgb(184, 199, 232))
+        setPadding(0, dp(4), 0, dp(12))
+    }
+
     private fun presetRow(): LinearLayout {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(presetButton("Vox Preference") { applyPreset(voxPreferencePreset()) })
-            addView(presetButton("Realism") { applyPreset(realismPreset()) })
-            addView(presetButton("Smooth Performance") { applyPreset(smoothPerformancePreset()) })
-            addView(presetButton("Battery Saver") { applyPreset(batterySaverPreset()) })
-            addView(presetButton("Max Showcase") { applyPreset(maxShowcasePreset()) })
-            addView(presetButton("Save Current as Preset") { showSavePresetDialog() })
-            addView(presetButton("Export Saved Presets") { exportCustomPresets() })
-            addView(presetButton("Import Saved Presets") { showImportPresetDialog() })
+            addView(presetButton(getString(R.string.label_quiet_cruise)) { applyPreset(cruisePreset()) })
+            addView(presetButton(getString(R.string.label_cinematic_voyage)) { applyPreset(voyagePreset()) })
+            addView(presetButton(getString(R.string.label_vox_preference)) { applyPreset(voxPreferencePreset()) })
+            addView(presetButton(getString(R.string.label_realism)) { applyPreset(realismPreset()) })
+            addView(presetButton(getString(R.string.label_smooth_performance)) { applyPreset(smoothPerformancePreset()) })
+            addView(presetButton(getString(R.string.label_battery_saver)) { applyPreset(batterySaverPreset()) })
+            addView(presetButton(getString(R.string.label_max_showcase)) { applyPreset(maxShowcasePreset()) })
+            addView(note(getString(R.string.showcase_note)))
+            addView(presetButton(getString(R.string.label_save_current_as_preset)) { showSavePresetDialog() })
+            addView(presetButton(getString(R.string.label_export_saved_presets)) { exportCustomPresets() })
+            addView(presetButton(getString(R.string.label_import_saved_presets)) { showImportPresetDialog() })
 
             val customPresets = customPresets()
             if (customPresets.isNotEmpty()) {
                 addView(TextView(this@WallpaperSettingsActivity).apply {
-                    text = "Saved presets"
+                    text = getString(R.string.label_saved_presets)
                     textSize = 14f
                     setTextColor(Color.rgb(184, 199, 232))
                     setPadding(0, dp(14), 0, dp(2))
@@ -310,7 +351,7 @@ class WallpaperSettingsActivity : Activity() {
         group.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (isChecked) prefs.edit().putInt(StarfieldPrefs.KEY_TARGET_FPS, checkedId).apply()
         }
-        return labeledBlock("FPS limit", group)
+        return labeledBlock(getString(R.string.label_fps_limit), group)
     }
 
     private fun powerSaveSelector(): View {
@@ -323,9 +364,9 @@ class WallpaperSettingsActivity : Activity() {
         val pauseId = View.generateViewId()
         val capId = View.generateViewId()
         val ignoreId = View.generateViewId()
-        addToggleButton(group, pauseId, "Pause on Battery Saver", current == StarfieldPrefs.POWER_SAVE_PAUSE)
-        addToggleButton(group, capId, "Cap to 30 FPS", current == StarfieldPrefs.POWER_SAVE_CAP_30)
-        addToggleButton(group, ignoreId, "Ignore Battery Saver", current == StarfieldPrefs.POWER_SAVE_IGNORE)
+        addToggleButton(group, pauseId, getString(R.string.label_pause_on_battery_saver), current == StarfieldPrefs.POWER_SAVE_PAUSE)
+        addToggleButton(group, capId, getString(R.string.label_cap_to_30_fps), current == StarfieldPrefs.POWER_SAVE_CAP_30)
+        addToggleButton(group, ignoreId, getString(R.string.label_ignore_battery_saver), current == StarfieldPrefs.POWER_SAVE_IGNORE)
         group.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener
             val value = when (checkedId) {
@@ -335,7 +376,7 @@ class WallpaperSettingsActivity : Activity() {
             }
             prefs.edit().putString(StarfieldPrefs.KEY_POWER_SAVE_BEHAVIOR, value).apply()
         }
-        return labeledBlock("Battery Saver behavior", group)
+        return labeledBlock(getString(R.string.label_battery_saver_behavior), group)
     }
 
     private fun astronomyStyleSelector(): View {
@@ -348,9 +389,9 @@ class WallpaperSettingsActivity : Activity() {
         val cinematicId = View.generateViewId()
         val balancedId = View.generateViewId()
         val strictId = View.generateViewId()
-        addToggleButton(group, cinematicId, "Cinematic", current == AstronomyStyle.CINEMATIC)
-        addToggleButton(group, balancedId, "Balanced", current == AstronomyStyle.BALANCED)
-        addToggleButton(group, strictId, "Strict", current == AstronomyStyle.STRICT)
+        addToggleButton(group, cinematicId, getString(R.string.label_cinematic), current == AstronomyStyle.CINEMATIC)
+        addToggleButton(group, balancedId, getString(R.string.label_balanced), current == AstronomyStyle.BALANCED)
+        addToggleButton(group, strictId, getString(R.string.label_strict), current == AstronomyStyle.STRICT)
         group.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener
             val value = when (checkedId) {
@@ -360,7 +401,7 @@ class WallpaperSettingsActivity : Activity() {
             }
             prefs.edit().putString(StarfieldPrefs.KEY_ASTRONOMY_STYLE, value).apply()
         }
-        return labeledBlock("Astronomy style", group)
+        return labeledBlock(getString(R.string.label_astronomy_style), group)
     }
 
     private fun resolvedBodyDetailSelector(): View {
@@ -373,9 +414,9 @@ class WallpaperSettingsActivity : Activity() {
         val offId = View.generateViewId()
         val autoId = View.generateViewId()
         val highId = View.generateViewId()
-        addToggleButton(group, offId, "Off", current == ResolvedBodyDetail.OFF)
-        addToggleButton(group, autoId, "Auto", current == ResolvedBodyDetail.AUTO)
-        addToggleButton(group, highId, "High", current == ResolvedBodyDetail.HIGH)
+        addToggleButton(group, offId, getString(R.string.label_off), current == ResolvedBodyDetail.OFF)
+        addToggleButton(group, autoId, getString(R.string.label_auto), current == ResolvedBodyDetail.AUTO)
+        addToggleButton(group, highId, getString(R.string.label_high), current == ResolvedBodyDetail.HIGH)
         group.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener
             val value = when (checkedId) {
@@ -385,7 +426,7 @@ class WallpaperSettingsActivity : Activity() {
             }
             prefs.edit().putString(StarfieldPrefs.KEY_RESOLVED_BODY_DETAIL, value).apply()
         }
-        return labeledBlock("Resolved-body detail", group)
+        return labeledBlock(getString(R.string.label_close_up_planet_detail), group)
     }
 
     private fun paletteSelector(): View {
@@ -395,14 +436,14 @@ class WallpaperSettingsActivity : Activity() {
             isSelectionRequired = true
             orientation = LinearLayout.VERTICAL
         }
-        addToggleButton(group, StarfieldPrefs.PALETTE_NATURAL + 2000, "Natural", current == StarfieldPrefs.PALETTE_NATURAL)
-        addToggleButton(group, StarfieldPrefs.PALETTE_AURORA + 2000, "Aurora", current == StarfieldPrefs.PALETTE_AURORA)
-        addToggleButton(group, StarfieldPrefs.PALETTE_MAGENTA + 2000, "Magenta", current == StarfieldPrefs.PALETTE_MAGENTA)
-        addToggleButton(group, StarfieldPrefs.PALETTE_DEEP_SPACE + 2000, "Deep Space", current == StarfieldPrefs.PALETTE_DEEP_SPACE)
+        addToggleButton(group, StarfieldPrefs.PALETTE_NATURAL + 2000, getString(R.string.label_natural), current == StarfieldPrefs.PALETTE_NATURAL)
+        addToggleButton(group, StarfieldPrefs.PALETTE_AURORA + 2000, getString(R.string.label_aurora), current == StarfieldPrefs.PALETTE_AURORA)
+        addToggleButton(group, StarfieldPrefs.PALETTE_MAGENTA + 2000, getString(R.string.label_magenta), current == StarfieldPrefs.PALETTE_MAGENTA)
+        addToggleButton(group, StarfieldPrefs.PALETTE_DEEP_SPACE + 2000, getString(R.string.label_deep_space), current == StarfieldPrefs.PALETTE_DEEP_SPACE)
         group.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (isChecked) prefs.edit().putInt(StarfieldPrefs.KEY_PALETTE, checkedId - 2000).apply()
         }
-        return labeledBlock("Palette", group)
+        return labeledBlock(getString(R.string.label_palette), group)
     }
 
     private fun addToggleButton(group: MaterialButtonToggleGroup, id: Int, label: String, checked: Boolean) {
@@ -471,7 +512,7 @@ class WallpaperSettingsActivity : Activity() {
     ): View {
         val current = prefs.getInt(key, defaultValue).coerceIn(min, max)
         val labelView = TextView(this).apply {
-            text = "$label: $current$suffix"
+            text = getString(R.string.slider_value, label, current, suffix)
             textSize = 14f
             setTextColor(Color.rgb(247, 250, 255))
         }
@@ -482,9 +523,17 @@ class WallpaperSettingsActivity : Activity() {
             value = current.toFloat()
             addOnChangeListener { _, value, fromUser ->
                 val rounded = value.toInt()
-                labelView.text = "$label: $rounded$suffix"
-                if (fromUser) prefs.edit().putInt(key, rounded).apply()
+                labelView.text = getString(R.string.slider_value, label, rounded, suffix)
+                if (fromUser) {
+                    pendingValues[key] = rounded
+                    sliderHandler.removeCallbacks(saveSliders)
+                    sliderHandler.postDelayed(saveSliders, 120L)
+                }
             }
+            addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
+                override fun onStartTrackingTouch(slider: Slider) = Unit
+                override fun onStopTrackingTouch(slider: Slider) = flushSliders()
+            })
         }
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -523,6 +572,7 @@ class WallpaperSettingsActivity : Activity() {
     }
 
     private fun applyPreset(preset: Preset) {
+        flushSliders()
         val editor = prefs.edit()
         preset.values.forEach { (key, value) ->
             when (value) {
@@ -533,12 +583,44 @@ class WallpaperSettingsActivity : Activity() {
         }
         editor.apply()
         StarfieldPrefs.read(this)
-        Toast.makeText(this, "${preset.name} preset applied", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, getString(R.string.preset_applied, preset.name), Toast.LENGTH_SHORT).show()
         recreate()
     }
 
+    private fun cruisePreset() = Preset(
+        getString(R.string.label_quiet_cruise),
+        presetValues(
+            StarfieldPrefs.KEY_TARGET_FPS to 30,
+            StarfieldPrefs.KEY_STAR_COUNT to 3200,
+            StarfieldPrefs.KEY_FLIGHT_SPEED to 18,
+            StarfieldPrefs.KEY_ASTRONOMY_STYLE to StarfieldPrefs.ASTRONOMY_STYLE_BALANCED,
+            StarfieldPrefs.KEY_DEEP_SKY_AMOUNT to 35,
+            StarfieldPrefs.KEY_BACKGROUND_BRIGHTNESS to 65,
+            StarfieldPrefs.KEY_NEBULA_COUNT to 4,
+            StarfieldPrefs.KEY_NEBULA_BRIGHTNESS to 54,
+            StarfieldPrefs.KEY_BRIGHT_EVENTS to false,
+            StarfieldPrefs.KEY_TRAILS to false
+        )
+    )
+
+    private fun voyagePreset() = Preset(
+        getString(R.string.label_cinematic_voyage),
+        presetValues(
+            StarfieldPrefs.KEY_STAR_COUNT to 5400,
+            StarfieldPrefs.KEY_FLIGHT_SPEED to 38,
+            StarfieldPrefs.KEY_STAR_DIRECTION_DRIFT to 8,
+            StarfieldPrefs.KEY_DEEP_SKY_AMOUNT to 72,
+            StarfieldPrefs.KEY_GALACTIC_PLANE to 46,
+            StarfieldPrefs.KEY_SYSTEM_CHANCE to 16,
+            StarfieldPrefs.KEY_BINARY_CHANCE to 12,
+            StarfieldPrefs.KEY_NEBULA_COUNT to 7,
+            StarfieldPrefs.KEY_NEBULA_MOTION to 44,
+            StarfieldPrefs.KEY_NEBULA_BRIGHTNESS to 68
+        )
+    )
+
     private fun voxPreferencePreset(): Preset = Preset(
-        "Vox Preference",
+        getString(R.string.label_vox_preference),
         presetValues(
             StarfieldPrefs.KEY_TARGET_FPS to 120,
             StarfieldPrefs.KEY_ADAPTIVE_QUALITY to true,
@@ -567,7 +649,7 @@ class WallpaperSettingsActivity : Activity() {
     )
 
     private fun realismPreset(): Preset = Preset(
-        "Realism",
+        getString(R.string.label_realism),
         presetValues(
             StarfieldPrefs.KEY_TARGET_FPS to 60,
             StarfieldPrefs.KEY_ADAPTIVE_QUALITY to true,
@@ -596,7 +678,7 @@ class WallpaperSettingsActivity : Activity() {
     )
 
     private fun smoothPerformancePreset(): Preset = Preset(
-        "Smooth Performance",
+        getString(R.string.label_smooth_performance),
         presetValues(
             StarfieldPrefs.KEY_TARGET_FPS to 60,
             StarfieldPrefs.KEY_ADAPTIVE_QUALITY to true,
@@ -622,7 +704,7 @@ class WallpaperSettingsActivity : Activity() {
     )
 
     private fun batterySaverPreset(): Preset = Preset(
-        "Battery Saver",
+        getString(R.string.label_battery_saver),
         presetValues(
             StarfieldPrefs.KEY_TARGET_FPS to 30,
             StarfieldPrefs.KEY_ADAPTIVE_QUALITY to true,
@@ -631,6 +713,7 @@ class WallpaperSettingsActivity : Activity() {
             StarfieldPrefs.KEY_RESOLVED_BODY_DETAIL to StarfieldPrefs.RESOLVED_BODY_DETAIL_OFF,
             StarfieldPrefs.KEY_FOREGROUND_ENCOUNTER_FREQUENCY to 2,
             StarfieldPrefs.KEY_STAR_COUNT to 2400,
+            StarfieldPrefs.KEY_ECONOMICAL_CLOUDS to true,
             StarfieldPrefs.KEY_FLIGHT_SPEED to 36,
             StarfieldPrefs.KEY_STAR_DIRECTION_DRIFT to 8,
             StarfieldPrefs.KEY_SYSTEM_CHANCE to 6,
@@ -650,7 +733,7 @@ class WallpaperSettingsActivity : Activity() {
     )
 
     private fun maxShowcasePreset(): Preset = Preset(
-        "Max Showcase",
+        getString(R.string.label_max_showcase),
         presetValues(
             StarfieldPrefs.KEY_TARGET_FPS to 120,
             StarfieldPrefs.KEY_ADAPTIVE_QUALITY to false,
@@ -680,11 +763,18 @@ class WallpaperSettingsActivity : Activity() {
 
     private fun presetValues(vararg overrides: Pair<String, Any>): Map<String, Any> {
         return presetKeys().associate { it.key to it.defaultValue }.toMutableMap().apply {
+            // A performance or visual preset must not re-enable unwanted motion or flashes.
+            put(StarfieldPrefs.KEY_REDUCED_MOTION, prefs.getBoolean(StarfieldPrefs.KEY_REDUCED_MOTION, false))
+            put(StarfieldPrefs.KEY_BRIGHT_EVENTS, prefs.getBoolean(StarfieldPrefs.KEY_BRIGHT_EVENTS, true))
             overrides.forEach { (key, value) -> put(key, value) }
         }
     }
 
     private fun presetKeys(): List<PresetKey> = listOf(
+        PresetKey(StarfieldPrefs.KEY_REDUCED_MOTION, false),
+        PresetKey(StarfieldPrefs.KEY_BRIGHT_EVENTS, true),
+        PresetKey(StarfieldPrefs.KEY_BACKGROUND_BRIGHTNESS, 100),
+        PresetKey(StarfieldPrefs.KEY_ECONOMICAL_CLOUDS, false),
         PresetKey(StarfieldPrefs.KEY_STAR_COUNT, StarfieldPrefs.DEFAULT_STAR_COUNT),
         PresetKey(StarfieldPrefs.KEY_TARGET_FPS, StarfieldPrefs.DEFAULT_TARGET_FPS),
         PresetKey(StarfieldPrefs.KEY_ADAPTIVE_QUALITY, StarfieldPrefs.DEFAULT_ADAPTIVE_QUALITY),
@@ -721,6 +811,7 @@ class WallpaperSettingsActivity : Activity() {
     )
 
     private fun currentPreset(name: String): Preset {
+        flushSliders()
         val values = presetKeys().associate { presetKey ->
             val value = when (val default = presetKey.defaultValue) {
                 is Boolean -> prefs.getBoolean(presetKey.key, default)
@@ -735,17 +826,17 @@ class WallpaperSettingsActivity : Activity() {
 
     private fun showSavePresetDialog() {
         val input = EditText(this).apply {
-            hint = "Preset name"
+            hint = getString(R.string.label_preset_name)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
             setSingleLine(true)
         }
         AlertDialog.Builder(this)
-            .setTitle("Save current settings")
+            .setTitle(getString(R.string.label_save_current_settings))
             .setView(input)
-            .setPositiveButton("Save") { _, _ ->
+            .setPositiveButton(getString(R.string.label_save)) { _, _ ->
                 val name = input.text.toString().trim().take(48)
                 if (name.isBlank()) {
-                    Toast.makeText(this, "Preset name is required", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, getString(R.string.label_preset_name_is_required), Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
                 val presets = customPresets()
@@ -753,59 +844,59 @@ class WallpaperSettingsActivity : Activity() {
                     .plus(currentPreset(name))
                     .sortedBy { it.name.lowercase() }
                 saveCustomPresets(presets)
-                Toast.makeText(this, "$name saved", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, getString(R.string.preset_saved, name), Toast.LENGTH_SHORT).show()
                 recreate()
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton(getString(R.string.label_cancel), null)
             .show()
     }
 
     private fun deleteCustomPreset(name: String) {
         AlertDialog.Builder(this)
-            .setTitle("Delete preset")
-            .setMessage("Delete $name?")
-            .setPositiveButton("Delete") { _, _ ->
+            .setTitle(getString(R.string.label_delete_preset))
+            .setMessage(getString(R.string.delete_named_preset, name))
+            .setPositiveButton(getString(R.string.label_delete)) { _, _ ->
                 saveCustomPresets(customPresets().filterNot { it.name == name })
-                Toast.makeText(this, "$name deleted", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, getString(R.string.preset_deleted, name), Toast.LENGTH_SHORT).show()
                 recreate()
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton(getString(R.string.label_cancel), null)
             .show()
     }
 
     private fun exportCustomPresets() {
         val presets = customPresets()
         if (presets.isEmpty()) {
-            Toast.makeText(this, "No saved presets to export", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.label_no_saved_presets_to_export), Toast.LENGTH_SHORT).show()
             return
         }
         val json = customPresetsExportJson(presets)
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "Starfield NextGen custom presets")
+            putExtra(Intent.EXTRA_SUBJECT, getString(R.string.label_starfield_nextgen_custom_presets))
             putExtra(Intent.EXTRA_TEXT, json)
         }
-        startActivity(Intent.createChooser(intent, "Export saved presets"))
+        startActivity(Intent.createChooser(intent, getString(R.string.label_export_saved_presets_dialog)))
     }
 
     private fun showImportPresetDialog() {
         val input = EditText(this).apply {
-            hint = "Paste exported preset JSON"
+            hint = getString(R.string.label_paste_exported_preset_json)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
             minLines = 5
             setSingleLine(false)
         }
         AlertDialog.Builder(this)
-            .setTitle("Import saved presets")
+            .setTitle(getString(R.string.label_import_saved_presets_dialog))
             .setView(input)
-            .setPositiveButton("Import") { _, _ ->
+            .setPositiveButton(getString(R.string.label_import)) { _, _ ->
                 val imported = try {
                     parseCustomPresets(input.text.toString())
                 } catch (_: Exception) {
                     emptyList()
                 }
                 if (imported.isEmpty()) {
-                    Toast.makeText(this, "No valid presets found", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, getString(R.string.label_no_valid_presets_found), Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
                 val merged = (customPresets() + imported)
@@ -813,10 +904,10 @@ class WallpaperSettingsActivity : Activity() {
                     .values
                     .sortedBy { it.name.lowercase() }
                 saveCustomPresets(merged)
-                Toast.makeText(this, "${imported.size} preset(s) imported", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, getString(R.string.import_count, imported.size), Toast.LENGTH_SHORT).show()
                 recreate()
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton(getString(R.string.label_cancel), null)
             .show()
     }
 

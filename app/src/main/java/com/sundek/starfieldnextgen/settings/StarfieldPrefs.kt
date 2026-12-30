@@ -2,7 +2,6 @@ package com.sundek.starfieldnextgen.settings
 
 import android.content.Context
 import android.content.SharedPreferences
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 enum class AstronomyStyle(val preferenceValue: String) {
@@ -101,7 +100,11 @@ data class StarfieldConfig(
     val astronomyStyle: AstronomyStyle,
     val deepSkyAmount: Float,
     val resolvedBodyDetail: ResolvedBodyDetail,
-    val foregroundEncounterFrequency: Float
+    val foregroundEncounterFrequency: Float,
+    val backgroundBrightness: Float,
+    val reducedMotion: Boolean,
+    val brightEvents: Boolean,
+    val economicalClouds: Boolean
 )
 
 object StarfieldPrefs {
@@ -143,6 +146,10 @@ object StarfieldPrefs {
     const val KEY_DEEP_SKY_AMOUNT = "deep_sky_amount_percent"
     const val KEY_RESOLVED_BODY_DETAIL = "resolved_body_detail"
     const val KEY_FOREGROUND_ENCOUNTER_FREQUENCY = "foreground_encounter_frequency_percent"
+    const val KEY_BACKGROUND_BRIGHTNESS = "background_brightness_percent"
+    const val KEY_REDUCED_MOTION = "reduced_motion"
+    const val KEY_BRIGHT_EVENTS = "bright_events"
+    const val KEY_ECONOMICAL_CLOUDS = "economical_clouds"
     const val KEY_PREVIEW_OBJECT = "preview_object_requested"
     const val KEY_PREVIEW_ALL_ACTIVE = "preview_all_active"
     const val KEY_PREVIEW_ALL_CURRENT = "preview_all_current"
@@ -204,15 +211,16 @@ object StarfieldPrefs {
     const val DEFAULT_DEBUG_STATS = false
     const val DEFAULT_ADAPTIVE_QUALITY = true
     const val DEFAULT_ASTRONOMY_STYLE = ASTRONOMY_STYLE_CINEMATIC
-    const val DEFAULT_DEEP_SKY_AMOUNT_PERCENT = 0
-    const val DEFAULT_RESOLVED_BODY_DETAIL = RESOLVED_BODY_DETAIL_OFF
+    const val DEFAULT_DEEP_SKY_AMOUNT_PERCENT = 42
+    const val DEFAULT_RESOLVED_BODY_DETAIL = RESOLVED_BODY_DETAIL_AUTO
     const val DEFAULT_FOREGROUND_ENCOUNTER_FREQUENCY_PERCENT = 0
 
     fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun read(context: Context): StarfieldConfig {
-        val sp = prefs(context)
+    fun read(context: Context): StarfieldConfig = read(prefs(context))
+
+    internal fun read(sp: SharedPreferences): StarfieldConfig {
         sanitizePreviewState(sp)
         val speedPercent = sp.getInt(KEY_FLIGHT_SPEED, DEFAULT_FLIGHT_SPEED_PERCENT).coerceIn(1, 100)
         val legacyPlanetBrightnessPercent = sp.getInt(KEY_PLANET_BRIGHTNESS, DEFAULT_PLANET_BRIGHTNESS_PERCENT).coerceIn(1, 100)
@@ -245,12 +253,7 @@ object StarfieldPrefs {
             KEY_FOREGROUND_ENCOUNTER_FREQUENCY,
             DEFAULT_FOREGROUND_ENCOUNTER_FREQUENCY_PERCENT
         ).coerceIn(0, 100)
-        var starCountPref = sp.getInt(KEY_STAR_COUNT, DEFAULT_STAR_COUNT)
-        if (starCountPref in 8200 until MAX_STAR_COUNT) {
-            starCountPref = MAX_STAR_COUNT
-            sp.edit().putInt(KEY_STAR_COUNT, starCountPref).apply()
-        }
-
+        val starCountPref = sp.getInt(KEY_STAR_COUNT, DEFAULT_STAR_COUNT)
         return StarfieldConfig(
             starCount = starCountPref.coerceIn(MIN_STAR_COUNT, MAX_STAR_COUNT),
             targetFps = validFps(sp.getInt(KEY_TARGET_FPS, DEFAULT_TARGET_FPS)),
@@ -283,7 +286,11 @@ object StarfieldPrefs {
             astronomyStyle = astronomyStyle(sp),
             deepSkyAmount = deepSkyAmountPercent / 100f,
             resolvedBodyDetail = resolvedBodyDetail(sp),
-            foregroundEncounterFrequency = foregroundEncounterFrequencyPercent / 100f
+            foregroundEncounterFrequency = foregroundEncounterFrequencyPercent / 100f,
+            backgroundBrightness = sp.getInt(KEY_BACKGROUND_BRIGHTNESS, 100).coerceIn(0, 100) / 100f,
+            reducedMotion = sp.getBoolean(KEY_REDUCED_MOTION, false),
+            brightEvents = sp.getBoolean(KEY_BRIGHT_EVENTS, true),
+            economicalClouds = sp.getBoolean(KEY_ECONOMICAL_CLOUDS, false)
         )
     }
 
@@ -301,15 +308,6 @@ object StarfieldPrefs {
             POWER_SAVE_IGNORE -> POWER_SAVE_IGNORE
             else -> POWER_SAVE_PAUSE
         }
-    }
-
-    fun shouldPauseForPowerSave(prefs: SharedPreferences, powerSave: Boolean): Boolean {
-        return powerSave && powerSaveBehavior(prefs) == POWER_SAVE_PAUSE
-    }
-
-    fun effectiveFps(prefs: SharedPreferences, powerSave: Boolean): Int {
-        val fps = targetFps(prefs)
-        return if (powerSave && powerSaveBehavior(prefs) == POWER_SAVE_CAP_30) min(fps, 30) else fps
     }
 
     fun debugStatsEnabled(prefs: SharedPreferences): Boolean =

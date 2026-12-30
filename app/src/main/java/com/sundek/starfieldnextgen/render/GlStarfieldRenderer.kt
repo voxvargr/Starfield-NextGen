@@ -28,7 +28,8 @@ import kotlin.math.sqrt
 
 class GlStarfieldRenderer(
     private val context: Context,
-    private val allowPreviewTestRequests: Boolean = false
+    private val allowPreviewTestRequests: Boolean = false,
+    private val random: Random = Random()
 ) {
     private companion object {
         const val TAG = "GlStarfieldRenderer"
@@ -36,6 +37,7 @@ class GlStarfieldRenderer(
         const val POINT_FLOATS = 7
         const val LINE_FLOATS = 6
         const val QUAD_FLOATS = 8
+        const val NEBULA_FLOATS = 10
         const val PULSAR_FLOATS = 10
         const val MAX_PLANETS_PER_SYSTEM = 4
         const val MAX_FLYBY_SYSTEMS = 56
@@ -87,6 +89,7 @@ class GlStarfieldRenderer(
         const val SUPERNOVA_DURATION_SECONDS = 45.0f
         const val SUPERNOVA_SAFETY_TIMEOUT_SECONDS = 180.0f
         const val SUPERNOVA_STARTUP_GRACE_SECONDS = 12f
+        const val MIN_EVENT_SPACING_SECONDS = 45f
         const val SUPERNOVA_MIN_COOLDOWN_SECONDS = 55f
         const val SUPERNOVA_MAX_COOLDOWN_SECONDS = 95f
         const val FORCED_SUPERNOVA_DEADLINE_NS = 8_000_000_000L
@@ -108,592 +111,6 @@ class GlStarfieldRenderer(
         const val FLARE_MAX_COOLDOWN_SECONDS = 90f
         const val NOVA_MIN_COOLDOWN_SECONDS = 180f
         const val NOVA_MAX_COOLDOWN_SECONDS = 360f
-
-        const val STAR_VERTEX_SHADER = """
-            attribute vec2 a_Position;
-            attribute float a_PointSize;
-            attribute vec4 a_Color;
-            varying vec4 v_Color;
-            void main() {
-                gl_Position = vec4(a_Position, 0.0, 1.0);
-                gl_PointSize = a_PointSize;
-                v_Color = a_Color;
-            }
-        """
-
-        const val STAR_FRAGMENT_SHADER = """
-            precision mediump float;
-            uniform float u_WhiteCore;
-            varying vec4 v_Color;
-            void main() {
-                vec2 uv = gl_PointCoord - vec2(0.5);
-                float dist = length(uv) * 2.0;
-                float core = 1.0 - smoothstep(0.0, 0.72, dist);
-                float glow = pow(max(0.0, 1.0 - dist), 2.6);
-                float alpha = (core * 0.86 + glow * 0.46) * v_Color.a;
-                if (alpha < 0.008) discard;
-                vec3 baseColor = mix(v_Color.rgb, vec3(1.0), core * u_WhiteCore);
-                vec3 color = baseColor * (0.72 + glow * 0.68);
-                gl_FragColor = vec4(color, alpha);
-            }
-        """
-
-        const val SUPERNOVA_VERTEX_SHADER = """
-            attribute vec2 a_Position;
-            attribute vec2 a_Uv;
-            attribute vec4 a_Color;
-            varying vec2 v_Uv;
-            varying vec4 v_Color;
-            void main() {
-                gl_Position = vec4(a_Position, 0.0, 1.0);
-                v_Uv = a_Uv;
-                v_Color = a_Color;
-            }
-        """
-
-        const val SUPERNOVA_FRAGMENT_SHADER = """
-            precision mediump float;
-            uniform float u_Phase;
-            uniform float u_Life;
-            uniform float u_Wave;
-            uniform float u_Seed;
-            uniform float u_Quality;
-            varying vec2 v_Uv;
-            varying vec4 v_Color;
-
-            float softLobe(vec2 point, vec2 center, vec2 scale) {
-                vec2 d = (point - center) / scale;
-                return 1.0 - smoothstep(0.12, 1.0, dot(d, d));
-            }
-
-            void main() {
-                vec2 p = (v_Uv - vec2(0.5)) * 2.0;
-                if (dot(p, p) > 1.0) discard;
-
-                float blast = clamp(u_Phase, 0.0, 1.0);
-                float life = clamp(u_Life, 0.0, 1.0);
-                float grow = 1.0 - (1.0 - blast) * (1.0 - blast);
-                float detail = clamp((u_Quality - 0.70) / 0.30, 0.0, 1.0);
-
-                float rotation = u_Seed * 6.2831853;
-                float cs = cos(rotation);
-                float sn = sin(rotation);
-                vec2 q = vec2(cs * p.x + sn * p.y, -sn * p.x + cs * p.y);
-                float seedA = fract(u_Seed * 13.37);
-                float seedB = fract(u_Seed * 31.91);
-                float spread = mix(0.025, 0.20, grow);
-
-                // Strongly overlapping feathered volumes keep the ejecta filled. There
-                // is deliberately no annulus, outline, or angular starburst here.
-                float center = softLobe(
-                    q,
-                    vec2((seedA - 0.5) * 0.035, (seedB - 0.5) * 0.030),
-                    vec2(0.64, 0.55)
-                );
-                float lobeA = softLobe(
-                    q,
-                    vec2(spread, 0.035 + (seedA - 0.5) * 0.07),
-                    vec2(0.54, 0.39)
-                );
-                float lobeB = softLobe(q, vec2(-spread * 0.66, spread * 0.72), vec2(0.43, 0.51));
-                float lobeC = softLobe(q, vec2(-0.035, -spread * 1.04), vec2(0.37, 0.45));
-                float empty = (1.0 - 0.82 * center)
-                    * (1.0 - 0.62 * lobeA)
-                    * (1.0 - 0.52 * lobeB)
-                    * (1.0 - (0.42 + detail * 0.06) * lobeC);
-                float ejectaShape = 1.0 - empty;
-
-                // Keep ignition compact. The reference motion is carried by the
-                // expanding shock cloud, not a screen-filling opening flash.
-                float flashEnvelope = 1.0 - smoothstep(0.02, 0.30, blast);
-                float flashCore = softLobe(q, vec2(0.0), vec2(0.085, 0.085)) * flashEnvelope;
-                float flashBloom = softLobe(q, vec2(0.0), vec2(0.22, 0.19)) * flashEnvelope;
-                float ejectaEnvelope = smoothstep(0.05, 0.32, blast);
-                float ejecta = ejectaShape * ejectaEnvelope;
-                float waveMaturity = smoothstep(0.12, 0.95, clamp(u_Wave, 0.0, 1.0));
-                // Dim a broad, asymmetric inner volume while retaining plenty
-                // of filled material. The brighter remainder travels as a soft
-                // broken wave instead of becoming a thin circular annulus.
-                float innerCenter = softLobe(
-                    q,
-                    vec2((seedA - 0.5) * 0.025, (seedB - 0.5) * 0.022),
-                    vec2(0.43, 0.35)
-                );
-                float innerLobe = 0.72 * softLobe(
-                    q,
-                    vec2(spread * 0.34, 0.018 + (seedA - 0.5) * 0.035),
-                    vec2(0.30, 0.23)
-                );
-                float innerCloud = max(innerCenter, innerLobe);
-                float waveBody = ejecta * (1.0 - 0.78 * waveMaturity * innerCloud);
-                float waveFront = ejecta * (1.0 - 0.82 * innerCloud) * waveMaturity;
-                float afterglow = softLobe(q, vec2(-0.015, 0.010), vec2(0.34, 0.30))
-                    * smoothstep(0.12, 0.50, blast)
-                    * mix(1.0, 0.32, waveMaturity);
-                float haze = softLobe(q, vec2(0.018, -0.012), vec2(0.96, 0.84))
-                    * smoothstep(0.18, 0.75, blast);
-                // A real light curve barely changes during a seconds-long pass. After
-                // ignition, hold almost steady and let perspective/edge exit end it.
-                float settledBrightness = 1.0;
-
-                vec3 sourceTint = mix(v_Color.rgb, vec3(1.0), 0.10);
-                vec3 flashTint = mix(vec3(1.0, 0.995, 0.975), sourceTint, 0.18);
-                vec3 ejectaTint = mix(sourceTint, vec3(1.0, 0.64, 0.38), 0.08 + 0.07 * life);
-                vec3 hazeTint = mix(sourceTint, vec3(0.72, 0.86, 1.0), 0.12);
-                vec3 color = flashTint * (1.12 * flashCore + 0.24 * flashBloom)
-                    + ejectaTint * (0.38 * waveBody + 0.22 * afterglow)
-                    + hazeTint * (0.12 * haze + 0.42 * waveFront);
-                float alpha = (0.92 * flashCore + 0.20 * flashBloom
-                    + 0.28 * waveBody + 0.34 * waveFront
-                    + 0.18 * afterglow + 0.065 * haze)
-                    * settledBrightness * v_Color.a;
-                if (alpha < 0.004) discard;
-                gl_FragColor = vec4(color, alpha);
-            }
-        """
-
-        const val PULSAR_VERTEX_SHADER = """
-            attribute vec2 a_Position;
-            attribute vec2 a_Uv;
-            attribute vec4 a_Color;
-            attribute vec2 a_Params;
-            varying vec2 v_Uv;
-            varying vec4 v_Color;
-            varying vec2 v_Params;
-            void main() {
-                gl_Position = vec4(a_Position, 0.0, 1.0);
-                v_Uv = a_Uv;
-                v_Color = a_Color;
-                v_Params = a_Params;
-            }
-        """
-
-        const val PULSAR_FRAGMENT_SHADER = """
-            precision mediump float;
-            varying vec2 v_Uv;
-            varying vec4 v_Color;
-            varying vec2 v_Params;
-
-            void main() {
-                vec2 p = (v_Uv - vec2(0.5)) * 2.0;
-                float radiusSquared = dot(p, p);
-                if (radiusSquared > 1.0) discard;
-                float radius = sqrt(radiusSquared);
-
-                float pulse = clamp(v_Params.x, 0.0, 1.0);
-                float projection = clamp(v_Params.y, 0.0, 1.0);
-                float axial = abs(p.y);
-                float across = abs(p.x);
-
-                float core = 1.0 - smoothstep(0.018, 0.13, radius);
-                float coreHalo = 1.0 - smoothstep(0.065, 0.25, radius);
-
-                // Perspective shortens poles aimed toward the viewer. Each layer
-                // has a continuously feathered cross-section so a close pass stays
-                // a narrow light shaft rather than scaling into a flat glowing bar.
-                float projected = smoothstep(0.02, 0.92, projection);
-                float beamReach = mix(0.20, 0.94, pow(projected, 0.72));
-                float along = clamp(axial / max(beamReach, 0.001), 0.0, 1.0);
-                float taper = smoothstep(0.04, 0.94, along);
-                float widthProjection = mix(0.72, 1.0, projected);
-                float rootFade = smoothstep(0.045, 0.13, axial);
-                float lengthFade = pow(max(1.0 - along, 0.0), 0.72);
-
-                float shaftHalfWidth = mix(0.048, 0.011, taper) * widthProjection;
-                float shaftAcross = clamp(across / max(shaftHalfWidth, 0.002), 0.0, 1.0);
-                float shaft = (1.0 - smoothstep(0.0, 1.0, shaftAcross))
-                    * rootFade * lengthFade;
-
-                float spineHalfWidth = shaftHalfWidth * 0.24 + 0.0025;
-                float spineAcross = clamp(across / max(spineHalfWidth, 0.001), 0.0, 1.0);
-                float spine = (1.0 - smoothstep(0.0, 1.0, spineAcross))
-                    * rootFade * pow(max(lengthFade, 0.0), 0.68);
-
-                float sheathHalfWidth = shaftHalfWidth * 2.05 + 0.010;
-                float sheathAcross = clamp(across / max(sheathHalfWidth, 0.002), 0.0, 1.0);
-                float sheath = (1.0 - smoothstep(0.0, 1.0, sheathAcross))
-                    * rootFade * lengthFade * lengthFade;
-
-                vec3 beamTint = mix(vec3(0.42, 0.76, 1.0), v_Color.rgb, 0.46);
-                vec3 hotTint = vec3(0.965, 0.990, 1.0);
-                // Shape energy belongs in alpha. Keeping RGB normalized avoids
-                // squaring the soft beam masks under SRC_ALPHA/ONE blending.
-                float hotMix = clamp(core * 0.88 + spine * 0.66 + coreHalo * 0.08, 0.0, 1.0);
-                vec3 color = mix(beamTint, hotTint, hotMix);
-                // The compact core can pulse, but both poles retain full energy.
-                float alpha = (core * (0.78 + 0.22 * pulse)
-                    + coreHalo * (0.07 + 0.04 * pulse)
-                    + sheath * 0.06
-                    + shaft * 0.30
-                    + spine * 0.50) * v_Color.a;
-                if (alpha < 0.004) discard;
-                gl_FragColor = vec4(color, alpha);
-            }
-        """
-
-        const val STELLAR_PHENOMENA_FRAGMENT_SHADER = """
-            precision mediump float;
-            varying vec2 v_Uv;
-            varying vec4 v_Color;
-            varying vec2 v_Params;
-
-            void main() {
-                vec2 p = (v_Uv - vec2(0.5)) * 2.0;
-                float radius = length(p);
-                if (radius > 1.0) discard;
-
-                float mode = v_Params.x;
-                float shapeOrPhase = clamp(v_Params.y, 0.0, 1.0);
-                vec3 color = v_Color.rgb;
-                float alpha = 0.0;
-
-                if (mode < 0.5) {
-                    float showcase = smoothstep(0.10, 0.20, mode);
-                    // Keep the natural object soft and cheap. The forced morphology is
-                    // an asymmetric bipolar shell with a dusty waist, not a radial
-                    // flower or a mechanically repeated pinwheel.
-                    float flattening = mix(0.66, 0.90, shapeOrPhase);
-                    float gasRadius = length(vec2(p.x, p.y / flattening));
-                    float angle = atan(p.y, p.x + 0.00001);
-                    float knots = 0.74 + 0.16 * sin(angle * 5.0 + shapeOrPhase * 19.0)
-                        + 0.10 * sin(angle * 9.0 - shapeOrPhase * 7.0);
-                    float brokenRim = mix(
-                        0.34,
-                        1.0,
-                        smoothstep(0.30, 0.70, 0.5 + 0.5 * sin(angle * 3.0 + shapeOrPhase * 11.0))
-                    );
-                    float body = (1.0 - smoothstep(0.18, 0.82, gasRadius)) * knots;
-                    float rim = (1.0 - smoothstep(0.08, 0.18, abs(gasRadius - 0.66)))
-                        * knots * brokenRim;
-                    vec2 lobePoint = vec2(p.x * 1.38, (abs(p.y) - 0.28) * 1.08);
-                    float lobes = (1.0 - smoothstep(0.18, 0.72, length(lobePoint)))
-                        * smoothstep(0.08, 0.28, abs(p.y));
-                    float naturalGas = body * 0.46 + rim * 0.24 + lobes * 0.22;
-
-                    vec2 upperPoint = (p - vec2(0.09, 0.27)) / vec2(0.53, 0.70);
-                    vec2 lowerPoint = (p - vec2(-0.11, -0.23)) / vec2(0.62, 0.64);
-                    float upperDistance = length(upperPoint);
-                    float lowerDistance = length(lowerPoint);
-                    float upperBody = 1.0 - smoothstep(0.18, 1.02, upperDistance);
-                    float lowerBody = 1.0 - smoothstep(0.16, 1.00, lowerDistance);
-                    float upperFilament = 1.0 - smoothstep(0.045, 0.17,
-                        abs(upperDistance - 0.73));
-                    float lowerFilament = 1.0 - smoothstep(0.050, 0.18,
-                        abs(lowerDistance - 0.69));
-
-                    // Broad offset holes interrupt each lobe independently. Unlike a
-                    // radial angular gate these cannot reconnect into a closed ring.
-                    float upperGap = smoothstep(0.13, 0.34,
-                        length(p - vec2(-0.25, 0.47)));
-                    float lowerGap = smoothstep(0.12, 0.31,
-                        length(p - vec2(0.30, -0.36)));
-                    float upperSegments = smoothstep(0.24, 0.64,
-                        0.5 + 0.5 * sin(angle * 2.35 + p.x * 2.1 + 1.4));
-                    float lowerSegments = smoothstep(0.30, 0.68,
-                        0.5 + 0.5 * sin(angle * 2.85 - p.y * 1.7 - 0.8));
-                    float cloudTexture = 0.72
-                        + 0.15 * sin(p.x * 8.7 + p.y * 5.1 + 0.6)
-                        + 0.10 * sin(p.x * 4.2 - p.y * 10.8 - 1.1);
-                    float dustyWaist = 1.0 - smoothstep(0.045, 0.16,
-                        abs(p.y + p.x * 0.12 - 0.01));
-                    float diffuseBridge = (1.0 - smoothstep(0.10, 0.46,
-                        length(vec2(p.x / 0.76, p.y / 0.52)))) * 0.18;
-                    float forcedGas = (
-                        upperBody * upperGap * 0.43
-                        + lowerBody * lowerGap * 0.40
-                    ) * cloudTexture;
-                    forcedGas += upperFilament * upperSegments * upperGap * 0.38
-                        + lowerFilament * lowerSegments * lowerGap * 0.34
-                        + diffuseBridge;
-                    forcedGas *= 1.0 - dustyWaist * 0.42;
-                    float gas = mix(naturalGas, forcedGas, showcase);
-                    float forcedRose = upperFilament * upperSegments * 0.18
-                        + lowerFilament * lowerSegments * 0.24;
-                    float roseMix = clamp(
-                        mix(rim * 0.08, forcedRose, showcase),
-                        0.0,
-                        0.28
-                    );
-                    color = mix(color, vec3(1.0, 0.34, 0.50), roseMix);
-                    alpha = gas * v_Color.a * (1.0 - smoothstep(0.76, 1.0, radius));
-                } else if (mode < 1.5) {
-                    float showcase = smoothstep(1.10, 1.22, mode);
-                    // The normal distant nova remains point-like. A forced showcase has
-                    // enough angular scale to reveal one broad, incomplete ejecta shell.
-                    float phase = shapeOrPhase;
-                    vec2 ejectaPoint = (p - vec2(0.045, -0.025)) * vec2(1.0, 1.08);
-                    float ejectaDistance = length(ejectaPoint);
-                    float ejectaRadius = mix(0.18, mix(0.68, 0.76, showcase),
-                        1.0 - (1.0 - phase) * (1.0 - phase));
-                    float core = 1.0 - smoothstep(0.025, 0.16, radius);
-                    float halo = (1.0 - smoothstep(0.06, 0.50, ejectaDistance))
-                        * (1.0 - phase * 0.72);
-                    float angle = atan(ejectaPoint.y, ejectaPoint.x + 0.00001);
-                    float knots = 0.72 + 0.18 * sin(angle * 7.0 + phase * 9.0)
-                        + 0.10 * sin(angle * 11.0 - phase * 5.0);
-                    float shellBreaks = mix(
-                        0.26,
-                        1.0,
-                        smoothstep(0.26, 0.68, 0.5 + 0.5 * sin(angle * 3.0 + phase * 7.0))
-                    );
-                    float filledEjecta = (1.0 - smoothstep(
-                        ejectaRadius * 0.48,
-                        ejectaRadius,
-                        ejectaDistance
-                    ))
-                        * knots;
-                    float shellWidth = mix(0.13, 0.085, showcase);
-                    float shell = (1.0 - smoothstep(shellWidth * 0.35, shellWidth,
-                        abs(ejectaDistance - ejectaRadius))) * knots * shellBreaks;
-                    float fade = 1.0 - smoothstep(0.62, 1.0, phase);
-                    color = mix(vec3(0.66, 0.84, 1.0), vec3(0.97, 0.99, 1.0),
-                        clamp(core * 0.88 + phase * 0.16, 0.0, 1.0));
-                    alpha = (core * mix(0.70, 0.32, showcase)
-                        + halo * mix(0.30, 0.38, showcase)
-                        + filledEjecta * mix(0.14, 0.20, showcase)
-                        + shell * mix(0.08, 0.52, showcase)) * fade * v_Color.a;
-                } else if (mode < 2.5) {
-                    float showcase = smoothstep(2.10, 2.22, mode);
-                    // A close-up coronal loop rooted in a warm red dwarf. The natural
-                    // effect stays compact; the showcase exposes the loop morphology.
-                    float phase = shapeOrPhase;
-                    vec2 arcCenter = p - vec2(mix(0.34, 0.30, showcase), 0.0);
-                    float arcRadius = length(arcCenter);
-                    float targetRadius = mix(0.33, 0.48, showcase);
-                    float arc = (1.0 - smoothstep(0.040, mix(0.090, 0.085, showcase),
-                        abs(arcRadius - targetRadius)));
-                    float broadArcGate = 1.0 - smoothstep(-0.02, 0.22, -p.x);
-                    float localizedArcGate = smoothstep(0.12, 0.28, p.x);
-                    float arcAngle = atan(arcCenter.y, arcCenter.x + 0.00001);
-                    arc *= mix(broadArcGate, localizedArcGate, showcase)
-                        * (0.82 + 0.18 * sin(arcAngle * 5.0 + phase * 7.0));
-                    vec2 footCenterA = mix(vec2(-0.23, 0.28), vec2(0.10, 0.375), showcase);
-                    vec2 footCenterB = mix(vec2(-0.23, -0.28), vec2(0.10, -0.375), showcase);
-                    float footA = 1.0 - smoothstep(0.035, 0.115, length(p - footCenterA));
-                    float footB = 1.0 - smoothstep(0.035, 0.115, length(p - footCenterB));
-                    float halo = (1.0 - smoothstep(0.08, mix(0.62, 0.50, showcase), radius))
-                        * mix(0.22, 0.18, showcase);
-                    float fade = 1.0 - smoothstep(0.18, 1.0, phase);
-                    color = mix(vec3(1.0, 0.28, 0.14), color, phase * mix(0.22, 0.10, showcase));
-                    alpha = (arc * mix(0.42, 0.70, showcase)
-                        + (footA + footB) * 0.26 * showcase + halo) * fade * v_Color.a;
-                } else if (mode < 3.0) {
-                    // Forced eclipsing binaries use real screen-space photospheres.
-                    // Source-over compositing makes the nearer disk cover the farther
-                    // disk while surface brightness remains independent of coverage.
-                    float surfaceBrightness = shapeOrPhase;
-                    float diskCoverage = 1.0 - smoothstep(0.76, 0.82, radius);
-                    float halo = (1.0 - smoothstep(0.80, 1.0, radius))
-                        * (1.0 - diskCoverage) * (0.10 + surfaceBrightness * 0.10);
-                    float normalizedRadius = min(1.0, radius / 0.80);
-                    float mu = sqrt(max(0.0, 1.0 - normalizedRadius * normalizedRadius));
-                    float limb = mix(0.46, 1.0, pow(mu, 0.48));
-                    float granulation = 0.985 + 0.015 * sin(p.x * 31.0 + p.y * 23.0);
-                    vec3 photosphere = mix(color * 0.72, color, limb) * granulation;
-                    photosphere = mix(photosphere, vec3(1.0), limb * 0.16);
-                    color = photosphere * mix(0.60, 1.04, surfaceBrightness);
-                    alpha = max(diskCoverage, halo) * v_Color.a;
-                } else {
-                    // Continuous projected accretion disk plus the lensed far side.
-                    // The opaque event-horizon sprite is composited over this pass.
-                    float showcase = smoothstep(3.10, 3.22, mode);
-                    float tilt = clamp(shapeOrPhase, 0.0, 1.0);
-                    float diskHeight = mix(0.115, 0.245, tilt);
-                    float diskRadius = length(vec2(p.x / 0.78, p.y / diskHeight));
-                    float outer = 1.0 - smoothstep(0.82, 1.0, diskRadius);
-                    float inner = smoothstep(0.34, 0.48, diskRadius);
-                    float disk = outer * inner;
-                    float grain = 0.88 + 0.12 * sin(diskRadius * 54.0 + p.x * 17.0);
-                    disk *= grain;
-
-                    float arcCurve = mix(0.48, 0.31, showcase)
-                        + p.x * p.x * mix(0.16, 0.11, showcase);
-                    float farArc = 1.0 - smoothstep(
-                        mix(0.025, 0.018, showcase),
-                        mix(0.075, 0.052, showcase),
-                        abs(abs(p.y) - arcCurve));
-                    farArc *= 1.0 - smoothstep(0.58, 0.78, abs(p.x));
-                    farArc *= smoothstep(mix(0.42, 0.26, showcase), mix(0.52, 0.32, showcase), abs(p.y));
-                    farArc *= mix(1.0, mix(0.64, 1.0, step(0.0, p.y)), showcase);
-
-                    float doppler = smoothstep(-0.72, 0.64, -p.x);
-                    float radialHeat = 1.0 - smoothstep(0.40, 0.96, diskRadius);
-                    vec3 amber = vec3(0.92, 0.48, 0.18);
-                    vec3 hot = vec3(0.82, 0.94, 1.0);
-                    vec3 diskColor = mix(amber, hot, clamp(radialHeat * 0.82 + doppler * 0.34, 0.0, 1.0));
-                    diskColor *= mix(0.62, 1.25, doppler);
-                    vec3 arcColor = mix(vec3(1.0, 0.70, 0.34), hot, 0.46 + doppler * 0.32);
-                    float diskAlpha = disk * mix(0.50, 0.78, showcase) * mix(0.62, 1.0, doppler);
-                    float arcAlpha = farArc * mix(0.22, 0.35, showcase);
-                    float weight = diskAlpha + arcAlpha;
-                    color = (diskColor * diskAlpha + arcColor * arcAlpha) / max(0.0001, weight);
-                    alpha = max(diskAlpha, arcAlpha) * v_Color.a;
-                }
-
-                if (alpha < 0.004) discard;
-                gl_FragColor = vec4(color, alpha);
-            }
-        """
-
-        const val BACKDROP_VERTEX_SHADER = """
-            attribute vec2 a_Position;
-            varying vec2 v_Uv;
-            void main() {
-                v_Uv = a_Position * 0.5 + vec2(0.5);
-                gl_Position = vec4(a_Position, 0.0, 1.0);
-            }
-        """
-
-        const val BACKDROP_FRAGMENT_SHADER = """
-            #ifdef GL_FRAGMENT_PRECISION_HIGH
-            precision highp float;
-            #else
-            precision mediump float;
-            #endif
-
-            uniform float u_Time;
-            uniform float u_Aspect;
-            uniform float u_Galaxy;
-            uniform float u_Density;
-            uniform float u_Palette;
-            uniform float u_Realism;
-            varying vec2 v_Uv;
-
-            float hash(vec2 p) {
-                p = fract(p * vec2(123.34, 456.21));
-                p += dot(p, p + 45.32);
-                return fract(p.x * p.y);
-            }
-
-            float cellStar(vec2 uv, float scale, float speed, float threshold, float radius) {
-                float cinematicMotion = 1.0 - clamp(u_Realism, 0.0, 1.0);
-                vec2 p = uv * scale + vec2(
-                    u_Time * speed * cinematicMotion,
-                    -u_Time * speed * 0.31 * cinematicMotion
-                );
-                vec2 cell = floor(p);
-                vec2 f = fract(p) - vec2(0.5);
-                float rnd = hash(cell);
-                float star = smoothstep(radius, 0.0, length(f));
-                float gate = step(threshold, rnd);
-                float atmosphericTwinkle = 0.72 + 0.28 * sin(u_Time * (0.7 + rnd * 2.8) + rnd * 6.2831);
-                float twinkle = mix(atmosphericTwinkle, 1.0, clamp(u_Realism * 1.25, 0.0, 1.0));
-                return star * gate * twinkle * (0.35 + hash(cell + 19.7) * 0.65);
-            }
-
-            void main() {
-                vec2 uv = v_Uv * 2.0 - vec2(1.0);
-                uv.x *= u_Aspect;
-
-                float bandAngle = -0.24;
-                float c = cos(bandAngle);
-                float s = sin(bandAngle);
-                vec2 bandUv = vec2(uv.x * c - uv.y * s, uv.x * s + uv.y * c);
-                float band = exp(-abs(bandUv.y) * (4.1 - u_Galaxy * 1.4));
-                float coreBand = exp(-abs(bandUv.y) * 12.0) * 0.34;
-                float cluster = exp(-length((uv - vec2(-0.20, 0.09)) * vec2(0.82, 1.35)) * 1.9);
-
-                vec3 natural = vec3(0.42, 0.52, 0.88);
-                vec3 aurora = vec3(0.22, 0.85, 0.76);
-                vec3 magenta = vec3(0.88, 0.30, 0.78);
-                vec3 deep = vec3(0.30, 0.46, 1.00);
-                vec3 bandColor = natural;
-                if (u_Palette > 0.5 && u_Palette < 1.5) bandColor = aurora;
-                else if (u_Palette > 1.5 && u_Palette < 2.5) bandColor = magenta;
-                else if (u_Palette > 2.5) bandColor = deep;
-
-                float backdropMotion = 1.0 - clamp(u_Realism, 0.0, 1.0);
-                vec2 drifted = uv + vec2(u_Time * 0.008, -u_Time * 0.004) * backdropMotion;
-                float tiny = cellStar(drifted, 72.0, 0.010, 0.972 - u_Density * 0.020, 0.045);
-                float fine = cellStar(drifted + vec2(7.1, 3.6), 128.0, 0.017, 0.984 - u_Density * 0.014, 0.038);
-                float dust = cellStar(drifted + vec2(2.7, 9.4), 38.0, 0.006, 0.955 - u_Galaxy * 0.026, 0.050);
-
-                float field = tiny * 0.20 + fine * 0.13 + dust * (0.05 + band * 0.13);
-                float nebularGlow = (band * 0.030 + coreBand * 0.036 + cluster * 0.020) * (0.55 + u_Galaxy * 0.65);
-                vec3 color = bandColor * nebularGlow + vec3(0.70, 0.78, 1.0) * field;
-                float alpha = clamp(nebularGlow + field, 0.0, 0.34);
-                gl_FragColor = vec4(color, alpha);
-            }
-        """
-
-        const val LINE_VERTEX_SHADER = """
-            attribute vec2 a_Position;
-            attribute vec4 a_Color;
-            varying vec4 v_Color;
-            void main() {
-                gl_Position = vec4(a_Position, 0.0, 1.0);
-                v_Color = a_Color;
-            }
-        """
-
-        const val LINE_FRAGMENT_SHADER = """
-            precision mediump float;
-            varying vec4 v_Color;
-            void main() {
-                gl_FragColor = v_Color;
-            }
-        """
-
-        const val NEBULA_VERTEX_SHADER = """
-            attribute vec2 a_Position;
-            attribute vec2 a_Uv;
-            attribute vec4 a_Color;
-            varying vec2 v_Uv;
-            varying vec4 v_Color;
-            void main() {
-                gl_Position = vec4(a_Position, 0.0, 1.0);
-                v_Uv = a_Uv;
-                v_Color = a_Color;
-            }
-        """
-
-        const val NEBULA_FRAGMENT_SHADER = """
-            #ifdef GL_FRAGMENT_PRECISION_HIGH
-            precision highp float;
-            #else
-            precision mediump float;
-            #endif
-            uniform sampler2D u_NoiseTexture;
-            uniform float u_Time;
-            varying vec2 v_Uv;
-            varying vec4 v_Color;
-
-            float ovalMask(vec2 uv) {
-                vec2 centered = uv - vec2(0.5);
-                centered.x *= 0.92;
-                centered.y *= 1.10;
-                float d = length(centered) * 2.0;
-                return 1.0 - smoothstep(0.30, 1.0, d);
-            }
-
-            void main() {
-                // v_Uv stays in normal 0..1 quad space so the soft oval edge never disappears.
-                float mask = ovalMask(v_Uv);
-                if (mask <= 0.001) discard;
-
-                // Animate only the noise samples. This gives cloud motion without breaking the oval mask.
-                vec2 uv1 = fract(v_Uv * 0.92 + vec2(0.07 + u_Time * 0.010, 0.13 - u_Time * 0.006));
-                vec2 uv2 = fract(v_Uv * 1.85 + vec2(0.31 - u_Time * 0.014, 0.47 + u_Time * 0.009));
-                vec2 uv3 = fract(v_Uv * 3.70 + vec2(0.61 + u_Time * 0.021, 0.23 + u_Time * 0.013));
-                vec4 t1 = texture2D(u_NoiseTexture, uv1);
-                vec4 t2 = texture2D(u_NoiseTexture, uv2);
-                vec4 t3 = texture2D(u_NoiseTexture, uv3);
-
-                float broad = t1.r;
-                float detail = t2.g;
-                float wisp = t3.b;
-                float cloud = clamp(broad * 0.58 + detail * 0.30 + wisp * 0.12, 0.0, 1.0);
-                float filaments = smoothstep(0.46, 0.92, detail * 0.65 + wisp * 0.35);
-
-                // Keep a visible floor so a bad/noisy texture sample cannot make the whole nebula disappear.
-                float alphaShape = mask * (0.40 + cloud * 0.50 + filaments * 0.15);
-                float alpha = alphaShape * v_Color.a;
-                if (alpha < 0.001) discard;
-
-                vec3 color = v_Color.rgb * (0.54 + cloud * 0.38 + filaments * 0.16);
-                gl_FragColor = vec4(color, alpha);
-            }
-        """
     }
 
     data class RendererStats(
@@ -735,7 +152,10 @@ class GlStarfieldRenderer(
         val droppedResolvedBodies: Int
     )
 
-    private val random = Random()
+    private val galaxyLayer = GalaxyLayer(Random(random.nextLong()))
+    private val background = BackgroundTarget()
+    private var reducedBackground = false
+    private var planetProgramReady = false
     private val deepSkyRenderer = DeepSkyRenderer()
     private val resolvedBodyRenderer = ResolvedBodyRenderer()
     private var config: StarfieldConfig = StarfieldPrefs.read(context)
@@ -744,7 +164,7 @@ class GlStarfieldRenderer(
     private var aspect = 1f
     private var initialized = false
     private var populationInitialized = false
-    private var animationTimeSeconds = 0f
+    private val clock = SceneClock()
     private var rendererAgeSeconds = 0f
     private var runtimeQualityScale = 1f
     private var targetRuntimeQualityScale = 1f
@@ -948,7 +368,7 @@ class GlStarfieldRenderer(
     private val forcedEclipseBuffer = newFloatBuffer(2 * 6 * PULSAR_FLOATS)
     private val dustBuffer = newFloatBuffer(MAX_DUST * POINT_FLOATS)
     private val lineBuffer = newFloatBuffer(maxStars * 2 * LINE_FLOATS)
-    private val nebulaBuffer = newFloatBuffer(MAX_NEBULAS * NEBULA_LOBES * 6 * QUAD_FLOATS)
+    private val nebulaBuffer = newFloatBuffer(MAX_NEBULAS * NEBULA_LOBES * 6 * NEBULA_FLOATS)
     private val blackHoleCoreBuffer = newFloatBuffer(MAX_BLACK_HOLES * 2 * POINT_FLOATS)
     private val blackHoleDiskBuffer = newFloatBuffer(MAX_BLACK_HOLES * 6 * PULSAR_FLOATS)
     private val backdropBuffer = newFloatBuffer(8).apply {
@@ -976,6 +396,7 @@ class GlStarfieldRenderer(
 
     private var backdropPositionHandle = 0
     private var backdropTimeHandle = 0
+    private var backdropBrightnessHandle = 0
     private var backdropAspectHandle = 0
     private var backdropGalaxyHandle = 0
     private var backdropDensityHandle = 0
@@ -994,7 +415,7 @@ class GlStarfieldRenderer(
     private var nebulaUvHandle = 0
     private var nebulaColorHandle = 0
     private var nebulaTextureHandle = 0
-    private var nebulaTimeHandle = 0
+    private var nebulaNoiseHandle = 0
 
     private var supernovaPositionHandle = 0
     private var supernovaUvHandle = 0
@@ -1031,7 +452,6 @@ class GlStarfieldRenderer(
     private var supernovaScreenExitSpeed = SUPERNOVA_MIN_SCREEN_EXIT_SPEED
     private var supernovaJustStarted = false
     private var supernovaAge = 0f
-    private var supernovaExpansionAge = 0f
     private var supernovaStartRadiusPx = 0f
     private var supernovaMaxRadiusPx = 0f
     private var supernovaR = 1f
@@ -1062,6 +482,7 @@ class GlStarfieldRenderer(
     private var pulsarFlybyG = 0.88f
     private var pulsarFlybyB = 1f
     private var pulsarFlybyCooldownSeconds = PULSAR_STARTUP_GRACE_SECONDS
+    private var pendingPreviewObject: PreviewObject? = null
     private var forcedSupernovaTestRequested = false
     private var forcedPulsarTestRequested = false
     private var forcedSupernovaPrepared = false
@@ -1093,11 +514,23 @@ class GlStarfieldRenderer(
         }
         if (AstronomyFeatureGate.EXTENDED_OBJECTS_ENABLED) {
             deepSkyRenderer.init()
-            resolvedBodyRenderer.init()
+        }
+        try {
+            galaxyLayer.init()
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Galaxy shader unavailable on this device", e)
+        }
+        try {
+            resolvedBodyRenderer.init(AstronomyFeatureGate.EXTENDED_OBJECTS_ENABLED)
+            planetProgramReady = true
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Using point planets on this device", e)
+            resolvedBodyRenderer.release()
         }
 
         backdropPositionHandle = GLES20.glGetAttribLocation(backdropProgram, "a_Position")
-        backdropTimeHandle = GLES20.glGetUniformLocation(backdropProgram, "u_Time")
+        backdropTimeHandle = GLES20.glGetUniformLocation(backdropProgram, "u_Phase")
+        backdropBrightnessHandle = GLES20.glGetUniformLocation(backdropProgram, "u_Brightness")
         backdropAspectHandle = GLES20.glGetUniformLocation(backdropProgram, "u_Aspect")
         backdropGalaxyHandle = GLES20.glGetUniformLocation(backdropProgram, "u_Galaxy")
         backdropDensityHandle = GLES20.glGetUniformLocation(backdropProgram, "u_Density")
@@ -1116,7 +549,7 @@ class GlStarfieldRenderer(
         nebulaUvHandle = GLES20.glGetAttribLocation(nebulaProgram, "a_Uv")
         nebulaColorHandle = GLES20.glGetAttribLocation(nebulaProgram, "a_Color")
         nebulaTextureHandle = GLES20.glGetUniformLocation(nebulaProgram, "u_NoiseTexture")
-        nebulaTimeHandle = GLES20.glGetUniformLocation(nebulaProgram, "u_Time")
+        nebulaNoiseHandle = GLES20.glGetAttribLocation(nebulaProgram, "a_NoiseUv")
         nebulaTexture = createNoiseTexture()
 
         supernovaPositionHandle = GLES20.glGetAttribLocation(supernovaProgram, "a_Position")
@@ -1166,6 +599,10 @@ class GlStarfieldRenderer(
         val previous = config
         val previousFlybyCount = configuredFlybySystemCount()
         config = StarfieldPrefs.read(context)
+        if (!config.brightEvents && previous.brightEvents) {
+            if (forcedActivePreviewObject != PreviewObject.SUPERNOVA) clearSupernova()
+            if (!pulsarFlybyForced) clearPulsarFlyby(scheduleNext = true)
+        }
         if (allowPreviewTestRequests) {
             val prefs = StarfieldPrefs.prefs(context)
             synchronizePreviewRequestLatches(StarfieldPrefs.previewObjectRequested(prefs))
@@ -1241,6 +678,7 @@ class GlStarfieldRenderer(
 
     private fun synchronizePreviewRequestLatches(requestedPreviewObject: PreviewObject?) {
         val enabledPreviewObject = filterEnabledPreviewObject(requestedPreviewObject)
+        pendingPreviewObject = enabledPreviewObject
         if (
             forcedPreviewObjectAwaitingPresentation != null &&
             forcedPreviewObjectAwaitingPresentation != enabledPreviewObject
@@ -1289,23 +727,11 @@ class GlStarfieldRenderer(
         targetRuntimeQualityScale = scale.coerceIn(MIN_RUNTIME_QUALITY_SCALE, 1f)
     }
 
-    fun draw(dtSeconds: Float, timeSeconds: Float) {
+    fun draw(dtSeconds: Float) {
         if (!initialized) init()
         if (!populationInitialized) resetScenePopulation()
-        val dt = dtSeconds.coerceIn(0.001f, 0.05f)
-        val rareEffectDt = dtSeconds.coerceIn(0.001f, 1.0f)
-        val qualityBlend = (dt * 3.0f).coerceIn(0.04f, 0.14f)
-        val pendingPreviewObject = if (allowPreviewTestRequests) {
-            filterEnabledPreviewObject(StarfieldPrefs.previewObjectRequested(StarfieldPrefs.prefs(context)))
-        } else {
-            null
-        }
-        if (allowPreviewTestRequests) {
-            // The in-app preview normally reloads settings every 500 ms. Reconcile the
-            // request every frame as well so returning from Settings cannot briefly run
-            // a stale preloaded Preview All object before that periodic reload.
-            synchronizePreviewRequestLatches(pendingPreviewObject)
-        }
+        val realDt = dtSeconds.coerceIn(0.001f, 0.05f)
+        val qualityBlend = (realDt * 3.0f).coerceIn(0.04f, 0.14f)
         val activeObject = forcedActivePreviewObject ?: forcedLocalPreviewObject
         if (activeObject != null && filterEnabledPreviewObject(activeObject) == null) {
             retireForcedPreviewObject(activeObject)
@@ -1313,7 +739,7 @@ class GlStarfieldRenderer(
         if (filterEnabledPreviewObject(forcedPreviewObjectAwaitingPresentation) == null) {
             forcedPreviewObjectAwaitingPresentation = null
         }
-        previewShowcaseTiming.update(dt, pendingPreviewObject)?.let { presentedObject ->
+        previewShowcaseTiming.update(realDt, pendingPreviewObject)?.let { presentedObject ->
             retireForcedPreviewObject(presentedObject)
         }
         val readyForPreviewTest = width > 1 && height > 1
@@ -1338,6 +764,7 @@ class GlStarfieldRenderer(
                 forcedPreviewObjectAwaitingPresentation = previewObject
             }
         }
+        val dt = if (config.reducedMotion) realDt * 0.32f else realDt
         runtimeQualityScale += (targetRuntimeQualityScale - runtimeQualityScale) * qualityBlend
         rendererAgeSeconds = (rendererAgeSeconds + dt).coerceAtMost(60f)
         supernovaCooldownSeconds = (supernovaCooldownSeconds - dt).coerceAtLeast(0f)
@@ -1361,34 +788,38 @@ class GlStarfieldRenderer(
             )
         deepSkyRenderer.setNaturalForegroundSuppressed(previewVisualIsolationActive)
 
-        GLES20.glViewport(0, 0, width, height)
+        val brightness = config.backgroundBrightness
+        // Drop background resolution before sacrificing star density. Avoid rapid toggles.
+        reducedBackground = config.economicalClouds ||
+            runtimeQualityScale < (if (reducedBackground) 0.98f else 0.94f)
+        val offscreen = brightness > 0f && reducedBackground && background.begin(width, height)
+        if (!offscreen) GLES20.glViewport(0, 0, width, height)
         val clear = backgroundClearColor()
-        GLES20.glClearColor(clear[0], clear[1], clear[2], 1f)
+        GLES20.glClearColor(clear[0] * brightness, clear[1] * brightness, clear[2] * brightness, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         GLES20.glEnable(GLES20.GL_BLEND)
         resolvedBodyRenderer.beginFrame()
         val physicallyModeledComets = config.astronomyStyle != AstronomyStyle.CINEMATIC ||
             forcedLocalPreviewObject == PreviewObject.COMET
 
-        animationTimeSeconds += dt
-        // Keep time used by shader/orbit math bounded. After hours of running, very large
-        // float uniforms can lose precision on mobile GPUs and make textured nebulas draw
-        // as solid colored squares instead of soft masked clouds.
-        if (animationTimeSeconds > 240f) animationTimeSeconds -= 240f
-
-        drawBackdrop(animationTimeSeconds)
-        deepSkyRenderer.drawBackground(animationTimeSeconds, config, runtimeQualityScale)
-        drawNebulas(dt, animationTimeSeconds)
+        clock.advance(dt)
+        if (brightness > 0f) drawBackdrop(clock.backdropPhase)
+        galaxyLayer.draw(dt, config, width, height, nebulaTexture)
+        if (AstronomyFeatureGate.EXTENDED_OBJECTS_ENABLED) {
+            deepSkyRenderer.drawBackground(clock.legacyTime, config, runtimeQualityScale)
+        }
+        drawNebulas(dt)
+        if (offscreen) background.composite(width, height, backdropBuffer)
         // Populate the lens field before any star projection. The luminous disk and
         // opaque shadow are composited later, after every lensed star/body pass.
-        prepareBlackHoles(dt, animationTimeSeconds)
+        prepareBlackHoles(dt)
         drawDust(dt)
         if (!physicallyModeledComets) drawComets(dt)
-        drawStarsAndPlanets(dt, animationTimeSeconds)
+        drawStarsAndPlanets(dt)
         // Extinction follows the ordinary/far field so charcoal dust lanes genuinely
         // absorb and slightly redden those sources, while close flybys remain in front.
         deepSkyRenderer.drawExtinction(config)
-        drawFlybySystems(dt, animationTimeSeconds)
+        drawFlybySystems(dt)
         // Physical comets update after their host. If the host recycled this frame,
         // the generation mismatch retires the comet before it can snap elsewhere.
         if (physicallyModeledComets) drawComets(dt)
@@ -1396,17 +827,17 @@ class GlStarfieldRenderer(
         // opaque night sides, rings, and silhouettes can cover background sources.
         resolvedBodyRenderer.draw()
         updateAndDrawPulsarFlyby(dt)
-        updateAndDrawSupernova(dt, rareEffectDt)
+        updateAndDrawSupernova(dt)
         // Every lensed stellar source, including additive pulsars and supernovae, is
         // now behind the final event-horizon composite. Only genuinely foreground
         // asteroid/rogue encounters may legitimately cover the shadow.
         compositeBlackHoles()
-        deepSkyRenderer.drawForeground(animationTimeSeconds, config, runtimeQualityScale)
+        if (AstronomyFeatureGate.EXTENDED_OBJECTS_ENABLED) deepSkyRenderer.drawForeground(clock.legacyTime, config, runtimeQualityScale)
     }
 
     /** Called only after the caller knows the previous frame reached the preview surface. */
     fun onFramePresented(): PreviewPresentation? {
-        if (!allowPreviewTestRequests) return null
+        if (!allowPreviewTestRequests || pendingPreviewObject == null) return null
         val prefs = StarfieldPrefs.prefs(context)
         if (forcedSupernovaAwaitingPresentation) {
             val presentation = acknowledgePresentedPreview(prefs, PreviewObject.SUPERNOVA)
@@ -1456,6 +887,7 @@ class GlStarfieldRenderer(
             val nextObject = PreviewObject.previewOrder.getOrNull(session.currentIndex + 1)
             if (!StarfieldPrefs.armNextPreviewAll(prefs, previewObject)) return null
             previewShowcaseTiming.begin(previewObject, nextObject)
+            synchronizePreviewRequestLatches(nextObject)
             return PreviewPresentation(
                 previewObject = previewObject,
                 sequencePosition = session.currentIndex + 1,
@@ -1463,6 +895,8 @@ class GlStarfieldRenderer(
             )
         }
         if (!StarfieldPrefs.consumePreviewObject(prefs, previewObject)) return null
+        // The main-thread preference listener may run after the next draw.
+        synchronizePreviewRequestLatches(null)
         return PreviewPresentation(previewObject = previewObject)
     }
 
@@ -1474,6 +908,9 @@ class GlStarfieldRenderer(
         if (supernovaProgram != 0) GLES20.glDeleteProgram(supernovaProgram)
         if (pulsarProgram != 0) GLES20.glDeleteProgram(pulsarProgram)
         if (stellarPhenomenaProgram != 0) GLES20.glDeleteProgram(stellarPhenomenaProgram)
+        galaxyLayer.release()
+        background.release()
+        planetProgramReady = false
         deepSkyRenderer.release()
         resolvedBodyRenderer.release()
         if (nebulaTexture != 0) GLES20.glDeleteTextures(1, intArrayOf(nebulaTexture), 0)
@@ -1514,8 +951,8 @@ class GlStarfieldRenderer(
             activeStellarFlares = statsActiveStellarFlares,
             activeNovae = statsActiveNovae,
             visibleEclipsingBinaries = statsVisibleEclipsingBinaries,
-            visibleDeepSkyObjects = deepSkyRenderer.stats.visibleObjects,
-            visibleGalaxies = deepSkyRenderer.stats.visibleGalaxies,
+            visibleDeepSkyObjects = galaxyLayer.visible + deepSkyRenderer.stats.visibleObjects,
+            visibleGalaxies = galaxyLayer.visible + deepSkyRenderer.stats.visibleGalaxies,
             visibleOpenClusters = deepSkyRenderer.stats.visibleOpenClusters,
             visibleGlobularClusters = deepSkyRenderer.stats.visibleGlobularClusters,
             visibleSupernovaRemnants = deepSkyRenderer.stats.visibleSupernovaRemnants,
@@ -1533,10 +970,11 @@ class GlStarfieldRenderer(
         )
     }
 
-    private fun drawBackdrop(timeSeconds: Float) {
+    private fun drawBackdrop(phase: Float) {
         if (backdropProgram == 0) return
         GLES20.glUseProgram(backdropProgram)
-        GLES20.glUniform1f(backdropTimeHandle, wrapPositive(timeSeconds, 240f))
+        GLES20.glUniform1f(backdropTimeHandle, phase)
+        GLES20.glUniform1f(backdropBrightnessHandle, config.backgroundBrightness)
         GLES20.glUniform1f(backdropAspectHandle, aspect)
         GLES20.glUniform1f(backdropGalaxyHandle, config.galacticPlaneStrength.coerceIn(0f, 1f))
         GLES20.glUniform1f(backdropDensityHandle, (config.starCount.toFloat() / maxStars.toFloat()).coerceIn(0.10f, 1.0f))
@@ -1559,7 +997,7 @@ class GlStarfieldRenderer(
         backdropBuffer.position(0)
     }
 
-    private fun drawFlybySystems(dt: Float, timeSeconds: Float) {
+    private fun drawFlybySystems(dt: Float) {
         val targetCount = activeFlybySystemCount()
         val configuredCount = configuredFlybySystemCount()
         val forcedCometHostActive = forcedLocalPreviewObject == PreviewObject.COMET
@@ -1578,7 +1016,6 @@ class GlStarfieldRenderer(
         var starVertexCount = 0
         var planetVertexCount = 0
         var orbitVertexCount = 0
-        val wrappedTime = wrapPositive(timeSeconds, 240f)
         val pxToNdcX = 2f / width.toFloat()
         val pxToNdcY = 2f / height.toFloat()
         val starTemperature = config.starTemperature.coerceIn(-1f, 1f)
@@ -1677,6 +1114,8 @@ class GlStarfieldRenderer(
             }
 
             if (
+                (config.brightEvents || (i == 0 && forcedSupernovaPrepared)) &&
+                !pulsarFlybyActive &&
                 flybySupernovaArmed[i] &&
                 !supernovaActive &&
                 supernovaCooldownSeconds <= 0f &&
@@ -1735,7 +1174,7 @@ class GlStarfieldRenderer(
                 val index = i * MAX_FLYBY_PLANETS + p
                 val orbitPx = pointSize * flybyPlanetOrbit[index] * (0.95f + planetVisibility * 0.80f)
                 val orbitTilt = flybyPlanetTilt[index]
-                val angle = flybyPlanetPhase[index] + wrappedTime * flybyPlanetSpeed[index]
+                val angle = clock.angle(flybyPlanetPhase[index], flybyPlanetSpeed[index])
                 val planetX = projectedX + cos(angle) * orbitPx * pxToNdcX
                 val planetY = projectedY + sin(angle) * orbitTilt * orbitPx * pxToNdcY
                 val planetSize = (pointSize * flybyPlanetSize[index] * (0.46f + planetVisibility * 0.54f)).coerceIn(0.50f, max(0.78f, pointSize * 0.25f))
@@ -1751,7 +1190,11 @@ class GlStarfieldRenderer(
                 if (finalPlanetX > -1.22f && finalPlanetX < 1.22f && finalPlanetY > -1.22f && finalPlanetY < 1.22f && planetSize < pointSize) {
                     val bodyType = resolvedPlanetType(p, pCount)
                     val bodySeed = stableBodySeed(i, p, 17)
-                    val queuedResolved = resolvedBodyRenderer.queuePlanet(
+                    val threshold = minimumResolvedRadiusPx()
+                    val detail = resolvedPlanetDetail()
+                    val blend = if (detail == ResolvedBodyRenderer.Detail.OFF) 0f else
+                        smooth01((planetSize * 0.5f - threshold) / 1.2f)
+                    val queuedResolved = blend > 0f && resolvedBodyRenderer.queuePlanet(
                         centerX = finalPlanetX,
                         centerY = finalPlanetY,
                         radiusPx = planetSize * 0.5f,
@@ -1765,14 +1208,15 @@ class GlStarfieldRenderer(
                         hasRings = planetHasRings(bodyType, bodySeed),
                         ringTiltRadians = stableBodySeed(i, p, 29) * (Math.PI * 2.0).toFloat(),
                         seed = bodySeed,
-                        detail = resolvedPlanetDetail(),
-                        minimumResolvedRadiusPx = minimumResolvedRadiusPx(),
-                        coverageAlpha = (spawnFade * visualVignette(finalPlanetX, finalPlanetY))
+                        detail = detail,
+                        minimumResolvedRadiusPx = threshold,
+                        coverageAlpha = blend * (spawnFade * visualVignette(finalPlanetX, finalPlanetY))
                             .coerceIn(0f, 1f),
                         surfaceBrightness = planetAlpha
                     )
-                    if (!queuedResolved) {
-                        putPoint(flybyPlanetBuffer, finalPlanetX, finalPlanetY, planetSize, litR, litG, litB, planetAlpha)
+                    if (!queuedResolved || blend < 1f) {
+                        val pointAlpha = if (queuedResolved) planetAlpha * (1f - blend) else planetAlpha
+                        putPoint(flybyPlanetBuffer, finalPlanetX, finalPlanetY, planetSize, litR, litG, litB, pointAlpha)
                         planetVertexCount++
                     }
                     statsVisibleFlybyPlanets++
@@ -1840,7 +1284,6 @@ class GlStarfieldRenderer(
         supernovaScreenExitSpeed = flybyScreenExitSpeed[flybyIndex]
         supernovaJustStarted = true
         supernovaAge = 0f
-        supernovaExpansionAge = 0f
 
         val minDimension = min(width, height).toFloat().coerceAtLeast(1f)
         val energyScale = when (flybyType[flybyIndex]) {
@@ -1860,6 +1303,7 @@ class GlStarfieldRenderer(
         supernovaAlpha = ((0.76f + flybyLuminosity[flybyIndex] * 0.18f) * qualityAlpha).coerceIn(0.62f, 1.08f)
         supernovaSeed = random.nextFloat()
         supernovaCooldownSeconds = randomRange(SUPERNOVA_MIN_COOLDOWN_SECONDS, SUPERNOVA_MAX_COOLDOWN_SECONDS)
+        pulsarFlybyCooldownSeconds = max(pulsarFlybyCooldownSeconds, MIN_EVENT_SPACING_SECONDS)
         flybySupernovaArmed[flybyIndex] = false
         if (flybyIndex == 0 && forcedSupernovaPrepared) {
             forcedSupernovaPrepared = false
@@ -1873,19 +1317,15 @@ class GlStarfieldRenderer(
         )
     }
 
-    private fun updateAndDrawSupernova(motionDt: Float, lifeDt: Float) {
+    private fun updateAndDrawSupernova(dt: Float) {
         statsActiveSupernovas = 0
         if (!supernovaActive || supernovaProgram == 0) return
 
         // One event-local clock makes every visible part of the supernova run at
         // exactly the requested speed while preserving the motion/radius ratio.
-        val eventMotionDt = motionDt * SUPERNOVA_TIME_SCALE
-        val eventLifeDt = lifeDt * SUPERNOVA_TIME_SCALE
-        supernovaAge += eventLifeDt
-        // Expansion shares the capped scene clock with the progenitor's motion.
-        // That keeps the wave and its exit synchronized even during a long frame.
-        supernovaExpansionAge += eventMotionDt
-        if (supernovaExpansionAge >= SUPERNOVA_SAFETY_TIMEOUT_SECONDS) {
+        val eventMotionDt = dt * SUPERNOVA_TIME_SCALE
+        supernovaAge += eventMotionDt
+        if (supernovaAge >= SUPERNOVA_SAFETY_TIMEOUT_SECONDS) {
             clearSupernova()
             return
         }
@@ -1957,8 +1397,8 @@ class GlStarfieldRenderer(
         }
 
         val lifePhase = (supernovaAge / SUPERNOVA_DURATION_SECONDS).coerceIn(0f, 1f)
-        val blastPhase = (supernovaExpansionAge / SUPERNOVA_EXPANSION_SECONDS).coerceIn(0f, 1f)
-        val wavePhase = (supernovaExpansionAge / SUPERNOVA_WAVE_MATURITY_SECONDS).coerceIn(0f, 1f)
+        val blastPhase = (supernovaAge / SUPERNOVA_EXPANSION_SECONDS).coerceIn(0f, 1f)
+        val wavePhase = (supernovaAge / SUPERNOVA_WAVE_MATURITY_SECONDS).coerceIn(0f, 1f)
         val easeOut = 1f - (1f - blastPhase) * (1f - blastPhase)
         // Blend the opening ease into a non-zero terminal velocity, then carry
         // exactly that velocity forward. The edge never pauses or settles.
@@ -1968,7 +1408,7 @@ class GlStarfieldRenderer(
         val radiusRangePx = supernovaMaxRadiusPx - supernovaStartRadiusPx
         val continuedExpansionSeconds = max(
             0f,
-            supernovaExpansionAge - SUPERNOVA_EXPANSION_SECONDS
+            supernovaAge - SUPERNOVA_EXPANSION_SECONDS
         )
         val sustainedExpansionPx = continuedExpansionSeconds * radiusRangePx /
             SUPERNOVA_EXPANSION_SECONDS * SUPERNOVA_SUSTAINED_GROWTH_FRACTION
@@ -2034,7 +1474,6 @@ class GlStarfieldRenderer(
         supernovaJustStarted = false
         supernovaScreenExitActive = false
         supernovaAge = 0f
-        supernovaExpansionAge = 0f
         statsActiveSupernovas = 0
     }
 
@@ -2049,6 +1488,7 @@ class GlStarfieldRenderer(
         val maxRadiusX = pulsarFlybyMaxRadiusPx * 2f / width.coerceAtLeast(1).toFloat()
         val maxRadiusY = pulsarFlybyMaxRadiusPx * 2f / height.coerceAtLeast(1).toFloat()
 
+        supernovaCooldownSeconds = max(supernovaCooldownSeconds, MIN_EVENT_SPACING_SECONDS)
         pulsarFlybyActive = true
         pulsarFlybyForced = forced
         pulsarFlybyAge = 0f
@@ -2134,7 +1574,7 @@ class GlStarfieldRenderer(
     private fun updateAndDrawPulsarFlyby(dt: Float) {
         statsVisiblePulsars = 0
         if (!pulsarFlybyActive) {
-            if (pulsarFlybyCooldownSeconds > 0f || supernovaActive) return
+            if (!config.brightEvents || forcedSupernovaPrepared || pulsarFlybyCooldownSeconds > 0f || supernovaActive) return
             startPulsarFlyby(forced = false)
         }
         if (pulsarProgram == 0) return
@@ -2277,7 +1717,8 @@ class GlStarfieldRenderer(
         if (configured <= 0) return 0
         val floor = (configured * MIN_RUNTIME_QUALITY_SCALE).roundToInt()
             .coerceIn(min(StarfieldPrefs.MIN_STAR_COUNT, configured), configured)
-        return (configured * runtimeQualityScale).roundToInt().coerceIn(floor, configured)
+        val densityScale = (runtimeQualityScale / 0.90f).coerceAtMost(1f)
+        return (configured * densityScale).roundToInt().coerceIn(floor, configured)
     }
 
     private fun effectiveNebulaCount(): Int {
@@ -2299,7 +1740,7 @@ class GlStarfieldRenderer(
     }
 
     private fun resolvedPlanetDetail(): ResolvedBodyRenderer.Detail {
-        if (!AstronomyFeatureGate.EXTENDED_OBJECTS_ENABLED) {
+        if (!planetProgramReady) {
             return ResolvedBodyRenderer.Detail.OFF
         }
         if (forcedLocalPreviewObject == PreviewObject.RESOLVED_PLANETARY_SYSTEM) {
@@ -2350,7 +1791,7 @@ class GlStarfieldRenderer(
         return base + qualityPenalty
     }
 
-    private fun drawStarsAndPlanets(dt: Float, timeSeconds: Float) {
+    private fun drawStarsAndPlanets(dt: Float) {
         val targetCount = effectiveStarCount()
         val configuredCount = config.starCount.coerceIn(0, maxStars)
         val forcedPreviewUsesStarZero = AstronomyFeatureGate.EXTENDED_OBJECTS_ENABLED && when (forcedLocalPreviewObject) {
@@ -2384,7 +1825,6 @@ class GlStarfieldRenderer(
         statsVisibleEclipsingBinaries = 0
         val pxToNdcX = 2f / width.toFloat()
         val pxToNdcY = 2f / height.toFloat()
-        val wrappedTime = wrapPositive(timeSeconds, 240f)
         val starTemperature = config.starTemperature.coerceIn(-1f, 1f)
 
         for (i in 0 until loopCount) {
@@ -2462,7 +1902,7 @@ class GlStarfieldRenderer(
                 }
             }
 
-            val exitTrailBackTime = if (config.trailsEnabled && !previewVisualIsolationActive) dt * 4.2f else 0f
+            val exitTrailBackTime = if (config.trailsEnabled && !config.reducedMotion && !previewVisualIsolationActive) 0.070f else 0f
             val exitTrailX = rawProjectedX - starScreenExitDirectionX[i] * starScreenExitSpeed[i] * exitTrailBackTime
             val exitTrailY = rawProjectedY - starScreenExitDirectionY[i] * starScreenExitSpeed[i] * exitTrailBackTime
 
@@ -2609,7 +2049,7 @@ class GlStarfieldRenderer(
                 TYPE_BLUE_GIANT -> 1.12f
                 else -> 1f
             }
-            val eclipseLight = eclipsingBinaryLightFactor(i, wrappedTime)
+            val eclipseLight = eclipsingBinaryLightFactor(i)
             alpha *= eclipseLight
             val forcedFlareShowcase = i == 0 &&
                 forcedLocalPreviewObject == PreviewObject.RED_DWARF_FLARE
@@ -2661,7 +2101,7 @@ class GlStarfieldRenderer(
             var effectCenterY = projectedY
             if (starIsBinary[i] && binaryFade > 0.015f) {
                 val orbitPx = pointSize * binarySeparation[i] * (0.70f + binaryFade * 0.68f)
-                val binaryAngle = binaryPhase[i] + wrappedTime * binarySpeed[i]
+                val binaryAngle = clock.angle(binaryPhase[i], binarySpeed[i])
                 val localX = cos(binaryAngle) * orbitPx
                 val localY = sin(binaryAngle) * orbitPx * binaryTilt[i] * binaryEccentricity[i]
                 val orientation = binaryOrbitAngle[i]
@@ -2781,11 +2221,11 @@ class GlStarfieldRenderer(
                 AstronomyStyle.STRICT -> 0.15f
             }
             if (
-                config.trailsEnabled && !previewVisualIsolationActive &&
+                config.trailsEnabled && !config.reducedMotion && !previewVisualIsolationActive &&
                 starZ[i] <= trailDepthLimit &&
                 (starZ[i] >= 0.045f || starScreenExitActive[i])
             ) {
-                val trailBackTime = dt * 4.2f
+                val trailBackTime = 0.070f
                 val previousZ = starZ[i] + config.flightSpeed * starSpeed[i] * trailBackTime
                 val trailLateralScale = when (config.astronomyStyle) {
                     AstronomyStyle.CINEMATIC -> 1f
@@ -2828,7 +2268,7 @@ class GlStarfieldRenderer(
             if (alpha > 0.004f || forcedEclipsingBinary) {
                 if (binaryFade > 0.015f) {
                     val orbitPx = pointSize * binarySeparation[i] * (0.70f + binaryFade * 0.68f)
-                    val angle = binaryPhase[i] + wrappedTime * binarySpeed[i]
+                    val angle = clock.angle(binaryPhase[i], binarySpeed[i])
                     val localX = cos(angle) * orbitPx
                     val localY = sin(angle) * orbitPx * binaryTilt[i] * binaryEccentricity[i]
                     val orientation = binaryOrbitAngle[i]
@@ -2936,7 +2376,7 @@ class GlStarfieldRenderer(
                         0.78f + closeFade * 0.5f
                     }
                     val orbitPx = pointSize * planetOrbit[index] * orbitScale
-                    val angle = planetPhase[index] + wrappedTime * planetSpeed[index]
+                    val angle = clock.angle(planetPhase[index], planetSpeed[index])
                     val px = projectedX + cos(angle) * orbitPx * pxToNdcX
                     val py = projectedY + sin(angle) * orbitPx * planetTilt[index] * pxToNdcY
                     val pSize = if (forcedResolvedSystem) {
@@ -2968,7 +2408,11 @@ class GlStarfieldRenderer(
                     if (finalPx > -1.08f && finalPx < 1.08f && finalPy > -1.08f && finalPy < 1.08f && pSize < pointSize) {
                         val bodyType = resolvedPlanetType(p, pCount)
                         val bodySeed = stableBodySeed(i, p, 41)
-                        val queuedResolved = resolvedBodyRenderer.queuePlanet(
+                        val threshold = minimumResolvedRadiusPx()
+                        val detail = resolvedPlanetDetail()
+                        val blend = if (detail == ResolvedBodyRenderer.Detail.OFF) 0f else
+                            smooth01((pSize * 0.5f - threshold) / 1.2f)
+                        val queuedResolved = blend > 0f && resolvedBodyRenderer.queuePlanet(
                             centerX = finalPx,
                             centerY = finalPy,
                             radiusPx = pSize * 0.5f,
@@ -2990,17 +2434,18 @@ class GlStarfieldRenderer(
                                 stableBodySeed(i, p, 53) * (Math.PI * 2.0).toFloat()
                             },
                             seed = bodySeed,
-                            detail = resolvedPlanetDetail(),
-                            minimumResolvedRadiusPx = minimumResolvedRadiusPx(),
-                            coverageAlpha = if (forcedResolvedSystem) {
+                            detail = detail,
+                            minimumResolvedRadiusPx = threshold,
+                            coverageAlpha = blend * if (forcedResolvedSystem) {
                                 1f
                             } else {
                                 (spawnFade * visualVignette(finalPx, finalPy)).coerceIn(0f, 1f)
                             },
                             surfaceBrightness = if (forcedResolvedSystem) 1.05f else pAlpha
                         )
-                        if (!queuedResolved) {
-                            putPoint(planetBuffer, finalPx, finalPy, pSize, litR, litG, litB, pAlpha)
+                        if (!queuedResolved || blend < 1f) {
+                            val pointAlpha = if (queuedResolved) pAlpha * (1f - blend) else pAlpha
+                            putPoint(planetBuffer, finalPx, finalPy, pSize, litR, litG, litB, pointAlpha)
                             planetVertexCount++
                         }
                         visiblePlanetCount++
@@ -3247,7 +2692,7 @@ class GlStarfieldRenderer(
         drawLineBuffer(lineBuffer, vertexCount)
     }
 
-    private fun prepareBlackHoles(dt: Float, timeSeconds: Float) {
+    private fun prepareBlackHoles(dt: Float) {
         clearBlackHoleLensCache()
         statsActiveBlackHoles = 0
         statsActiveBlackHoleLenses = 0
@@ -3277,7 +2722,6 @@ class GlStarfieldRenderer(
             return
         }
         if ((!config.blackHolesEnabled || config.blackHoleChance <= 0.001f) && !forcedBlackHole) return
-        val wrappedTime = wrapPositive(timeSeconds, 240f)
         blackHoleCoreBuffer.clear()
         blackHoleDiskBuffer.clear()
         var coreCount = 0
@@ -3352,7 +2796,7 @@ class GlStarfieldRenderer(
                 projectedX,
                 projectedY,
                 diskQuadRadiusPx,
-                blackHoleRot[i] + wrappedTime * blackHoleSpin[i] * 0.06f,
+                clock.angle(blackHoleRot[i], blackHoleSpin[i] * 0.06f),
                 1f,
                 1f,
                 1f,
@@ -3399,9 +2843,9 @@ class GlStarfieldRenderer(
         preparedBlackHoleCoreCount = 0
     }
 
-    private fun drawNebulas(dt: Float, timeSeconds: Float) {
+    private fun drawNebulas(dt: Float) {
         statsVisibleNebulas = 0
-        if (!config.nebulasEnabled || config.nebulaCount <= 0) return
+        if (config.backgroundBrightness == 0f || !config.nebulasEnabled || config.nebulaCount <= 0) return
         val count = effectiveNebulaCount()
         nebulaBuffer.clear()
         var vertexCount = 0
@@ -3426,11 +2870,11 @@ class GlStarfieldRenderer(
             )
             nebulaUvX[i] = wrapPositive(
                 nebulaUvX[i] + nebulaUvSpeedX[i] * (0.018f + motion * 0.036f) * dt * realismMotionScale,
-                32f
+                1f
             )
             nebulaUvY[i] = wrapPositive(
                 nebulaUvY[i] + nebulaUvSpeedY[i] * (0.018f + motion * 0.036f) * dt * realismMotionScale,
-                32f
+                1f
             )
             nebulaSpawnFade[i] = (nebulaSpawnFade[i] + dt * (0.28f + motion * 0.20f)).coerceAtMost(1f)
 
@@ -3455,7 +2899,7 @@ class GlStarfieldRenderer(
             val closeBoost = distanceProgress.pow(0.74f) * nearFade
             val approachDiffuse = (1f - nearFade)
             val softSize = (nebulaSize[i] / (displayZ * 0.84f)).coerceIn(0.08f, 1.72f) * (0.94f + approachDiffuse * 0.10f)
-            val alphaBase = (0.054f * config.nebulaBrightness * (0.70f + closeBoost * 1.22f) / displayZ.pow(0.08f) * fullFade).coerceIn(0.002f, 0.46f)
+            val alphaBase = (0.063f * config.backgroundBrightness * config.nebulaBrightness * (0.70f + closeBoost * 1.22f) / displayZ.pow(0.08f) * fullFade).coerceIn(0f, 0.46f)
             if (alphaBase <= 0.0015f) continue
 
             val w = softSize
@@ -3465,8 +2909,8 @@ class GlStarfieldRenderer(
             }
 
             val uvScale = 0.74f + closeBoost * 0.62f
-            val uBase = nebulaUvX[i] + timeSeconds * nebulaUvSpeedX[i] * 0.010f * realismMotionScale
-            val vBase = nebulaUvY[i] + timeSeconds * nebulaUvSpeedY[i] * 0.010f * realismMotionScale
+            val uBase = nebulaUvX[i]
+            val vBase = nebulaUvY[i]
             val nebulaRed = intensifiedColor(nebulaR[i], paletteIntensity)
             val nebulaGreen = intensifiedColor(nebulaG[i], paletteIntensity)
             val nebulaBlue = intensifiedColor(nebulaB[i], paletteIntensity)
@@ -3478,10 +2922,10 @@ class GlStarfieldRenderer(
 
             for (lobe in 1 until lobeCount) {
                 val angle = nebulaRot[i] + lobe * 1.43f
-                val wobble = sin(nebulaRot[i] * 0.71f + lobe * 2.11f)
+                val wobble = sin(nebulaRot[i] + lobe * 2.11f)
                 val offset = softSize * (0.10f + 0.045f * lobe) * (0.72f + closeBoost * 0.18f)
                 val lx = projectedX + cos(angle) * offset * 0.72f
-                val ly = projectedY + sin(angle * 1.17f) * offset * 0.48f
+                val ly = projectedY + sin(angle) * offset * 0.48f
                 val lw = w * (0.30f + 0.055f * lobe) * (0.86f + closeBoost * 0.08f + approachDiffuse * 0.04f)
                 val lh = h * (0.26f + 0.045f * ((lobe + 2) % 4)) * (0.86f + closeBoost * 0.08f + approachDiffuse * 0.04f)
                 val tintWarm = if (lobe % 2 == 0) 1.06f else 0.92f
@@ -3516,8 +2960,10 @@ class GlStarfieldRenderer(
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, nebulaTexture)
         GLES20.glUniform1i(nebulaTextureHandle, 0)
-        GLES20.glUniform1f(nebulaTimeHandle, wrapPositive(timeSeconds, 240f) * realismMotionScale)
-        val stride = QUAD_FLOATS * FLOAT_SIZE_BYTES
+        val stride = NEBULA_FLOATS * FLOAT_SIZE_BYTES
+        nebulaBuffer.position(8)
+        GLES20.glVertexAttribPointer(nebulaNoiseHandle, 2, GLES20.GL_FLOAT, false, stride, nebulaBuffer)
+        GLES20.glEnableVertexAttribArray(nebulaNoiseHandle)
         nebulaBuffer.position(0)
         GLES20.glVertexAttribPointer(nebulaPositionHandle, 2, GLES20.GL_FLOAT, false, stride, nebulaBuffer)
         GLES20.glEnableVertexAttribArray(nebulaPositionHandle)
@@ -3530,6 +2976,7 @@ class GlStarfieldRenderer(
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, vertexCount)
         GLES20.glDisableVertexAttribArray(nebulaPositionHandle)
         GLES20.glDisableVertexAttribArray(nebulaUvHandle)
+        GLES20.glDisableVertexAttribArray(nebulaNoiseHandle)
         GLES20.glDisableVertexAttribArray(nebulaColorHandle)
         nebulaBuffer.position(0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
@@ -3691,7 +3138,7 @@ class GlStarfieldRenderer(
         val configuredStars = config.starCount.coerceIn(0, maxStars)
         starPopulationCeiling = configuredStars
         for (i in 0 until maxStars) {
-            resetStar(i, randomDepth = true)
+            if (i < configuredStars) resetStar(i, randomDepth = true)
             starQualityEnabled[i] = i < configuredStars
             starQualityFade[i] = if (starQualityEnabled[i]) 1f else 0f
         }
@@ -3720,6 +3167,7 @@ class GlStarfieldRenderer(
     }
 
     private fun prepareForcedSupernovaFlyby() {
+        clearPulsarFlyby(scheduleNext = true)
         val keepDeadline = forcedSupernovaPrepared && forcedSupernovaDeadlineNs > 0L
         val i = 0
         clearSupernova()
@@ -3756,6 +3204,7 @@ class GlStarfieldRenderer(
     }
 
     private fun prepareForcedPulsarFlyby() {
+        clearSupernova()
         // Every explicit request and pre-presentation resize gets a fresh route.
         // Reusing the tail of an older event can consume a test after it is gone.
         clearPulsarFlyby(scheduleNext = false)
@@ -3927,7 +3376,7 @@ class GlStarfieldRenderer(
                 starIsBinary[i] = true
                 resetBinaryForStar(i)
                 binarySeparation[i] = 1.58f
-                binaryPhase[i] = 0.28f - wrapPositive(animationTimeSeconds, 240f) * 0.34f
+                binaryPhase[i] = 0.28f - clock.angle(0f, 0.34f)
                 binarySpeed[i] = 0.34f
                 binaryMassRatio[i] = 0.64f
                 binaryCompanionSize[i] = 0.70f
@@ -3965,7 +3414,7 @@ class GlStarfieldRenderer(
                 // Start with two clearly resolved photospheres, then reach the first
                 // conjunction about two seconds into Preview All's extended hold.
                 binaryPhase[i] = Math.PI.toFloat() * 0.5f - 0.98f -
-                    wrapPositive(animationTimeSeconds, 240f) * binarySpeed[i]
+                    clock.angle(0f, binarySpeed[i])
                 binaryMassRatio[i] = 0.82f
                 binaryCompanionSize[i] = 0.82f
                 binaryCompanionLuminosity[i] = 0.86f
@@ -4002,7 +3451,7 @@ class GlStarfieldRenderer(
                         2 -> 0.27f
                         else -> 0.19f
                     }
-                    planetPhase[index] -= wrapPositive(animationTimeSeconds, 240f) * planetSpeed[index]
+                    planetPhase[index] -= clock.angle(0f, planetSpeed[index])
                     planetSize[index] = when (p) {
                         0 -> 0.36f
                         1 -> 0.46f
@@ -4256,9 +3705,9 @@ class GlStarfieldRenderer(
 
     private fun resetStar(i: Int, randomDepth: Boolean) {
         val z = if (randomDepth) randomRange(0.25f, 1.75f) else randomRange(1.05f, 1.92f)
-        val spawn = randomStarSpawnScreenPosition()
-        val screenX = spawn.first
-        val screenY = spawn.second
+        randomStarSpawnScreenPosition()
+        val screenX = spawnPoint[0]
+        val screenY = spawnPoint[1]
         starZ[i] = z
         starX[i] = screenX * z * aspect * FIELD_OF_VIEW
         starY[i] = screenY * z * FIELD_OF_VIEW
@@ -4430,8 +3879,8 @@ class GlStarfieldRenderer(
         nebulaDriftX[i] = cos(driftAngle) * driftAmount
         nebulaDriftY[i] = sin(driftAngle) * driftAmount
         nebulaSpawnFade[i] = if (randomDepth) randomRange(0.62f, 1.0f) else 0f
-        nebulaUvX[i] = randomRange(0f, 16f)
-        nebulaUvY[i] = randomRange(0f, 16f)
+        nebulaUvX[i] = random.nextFloat()
+        nebulaUvY[i] = random.nextFloat()
         nebulaUvSpeedX[i] = randomRange(-1.0f, 1.0f).let { if (abs(it) < 0.22f) it + 0.33f else it }
         nebulaUvSpeedY[i] = randomRange(-1.0f, 1.0f).let { if (abs(it) < 0.22f) it - 0.33f else it }
         setRandomNebulaColor(i)
@@ -4910,7 +4359,14 @@ class GlStarfieldRenderer(
         flybyPlanetB[i] = b.coerceIn(0f, 1f)
     }
 
-    private fun randomStarSpawnScreenPosition(): Pair<Float, Float> {
+    private val spawnPoint = FloatArray(2)
+
+    private fun setSpawn(x: Float, y: Float) {
+        spawnPoint[0] = x
+        spawnPoint[1] = y
+    }
+
+    private fun randomStarSpawnScreenPosition() {
         val clusterAmount = config.clusterAmount.coerceIn(0f, 1f)
         val useCluster = clusterAmount > 0.01f && random.nextFloat() < (0.10f + clusterAmount * 0.56f)
         if (useCluster) {
@@ -4919,7 +4375,7 @@ class GlStarfieldRenderer(
             val x = clusterCenterX[idx] + centeredNoise() * width
             val y = clusterCenterY[idx] + centeredNoise() * width * 0.72f
             if (x > -1.08f && x < 1.08f && y > -1.08f && y < 1.08f) {
-                return Pair(x, y)
+                return setSpawn(x, y)
             }
         }
 
@@ -4933,10 +4389,10 @@ class GlStarfieldRenderer(
             val x = along * cos(angle) - offset * sin(angle)
             val y = along * sin(angle) + offset * cos(angle)
             if (x > -1.10f && x < 1.10f && y > -1.10f && y < 1.10f) {
-                return Pair(x, y)
+                return setSpawn(x, y)
             }
         }
-        return Pair(randomRange(-1.08f, 1.08f), randomRange(-1.08f, 1.08f))
+        setSpawn(randomRange(-1.08f, 1.08f), randomRange(-1.08f, 1.08f))
     }
 
     private fun apparentLuminosityMultiplier(): Float {
@@ -5191,25 +4647,22 @@ class GlStarfieldRenderer(
         val x1 = cx + w
         val y0 = cy - h
         val y1 = cy + h
-        // Keep UVs local to the quad. v0.12 offset UVs made the oval shader mask sample outside 0..1,
-        // which could make nebulas disappear completely on-device. Noise movement now comes from u_Time.
-        putNebulaVertex(buffer, x0, y0, 0f, 0f, r, g, b, a)
-        putNebulaVertex(buffer, x1, y0, 1f, 0f, r, g, b, a)
-        putNebulaVertex(buffer, x1, y1, 1f, 1f, r, g, b, a)
-        putNebulaVertex(buffer, x0, y0, 0f, 0f, r, g, b, a)
-        putNebulaVertex(buffer, x1, y1, 1f, 1f, r, g, b, a)
-        putNebulaVertex(buffer, x0, y1, 0f, 1f, r, g, b, a)
+        // Keep the mask local. Offset and scale only the repeating noise texture.
+        putNebulaVertex(buffer, x0, y0, 0f, 0f, r, g, b, a, uOffset, vOffset)
+        putNebulaVertex(buffer, x1, y0, 1f, 0f, r, g, b, a, uOffset + uvScale, vOffset)
+        putNebulaVertex(buffer, x1, y1, 1f, 1f, r, g, b, a, uOffset + uvScale, vOffset + uvScale)
+        putNebulaVertex(buffer, x0, y0, 0f, 0f, r, g, b, a, uOffset, vOffset)
+        putNebulaVertex(buffer, x1, y1, 1f, 1f, r, g, b, a, uOffset + uvScale, vOffset + uvScale)
+        putNebulaVertex(buffer, x0, y1, 0f, 1f, r, g, b, a, uOffset, vOffset + uvScale)
     }
 
-    private fun putNebulaVertex(buffer: FloatBuffer, x: Float, y: Float, u: Float, v: Float, r: Float, g: Float, b: Float, a: Float) {
-        buffer.put(x)
-        buffer.put(y)
-        buffer.put(u)
-        buffer.put(v)
-        buffer.put(r)
-        buffer.put(g)
-        buffer.put(b)
-        buffer.put(a)
+    private fun putNebulaVertex(
+        buffer: FloatBuffer, x: Float, y: Float, u: Float, v: Float,
+        r: Float, g: Float, b: Float, a: Float, noiseU: Float, noiseV: Float
+    ) {
+        buffer.put(x).put(y).put(u).put(v)
+        buffer.put(r).put(g).put(b).put(a)
+        buffer.put(noiseU).put(noiseV)
     }
 
     private fun smooth01(value: Float): Float {
@@ -5217,12 +4670,12 @@ class GlStarfieldRenderer(
         return t * t * (3f - 2f * t)
     }
 
-    private fun eclipsingBinaryLightFactor(i: Int, timeSeconds: Float): Float {
+    private fun eclipsingBinaryLightFactor(i: Int): Float {
         if (!AstronomyFeatureGate.EXTENDED_OBJECTS_ENABLED) return 1f
         if (!starEclipsingBinary[i] || !starIsBinary[i]) return 1f
         val forcedShowcase = i == 0 &&
             forcedLocalPreviewObject == PreviewObject.ECLIPSING_BINARY
-        val angle = binaryPhase[i] + timeSeconds * binarySpeed[i]
+        val angle = clock.angle(binaryPhase[i], binarySpeed[i])
         val projectedAlignment = abs(cos(angle))
         val eclipseWidth = if (forcedShowcase) {
             0.34f
@@ -5324,8 +4777,8 @@ class GlStarfieldRenderer(
         GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_REPEAT)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_REPEAT)
         GLES20.glTexImage2D(
             GLES20.GL_TEXTURE_2D,
             0,
@@ -5384,39 +4837,5 @@ class GlStarfieldRenderer(
         return ByteBuffer.allocateDirect(floatCount * FLOAT_SIZE_BYTES)
             .order(ByteOrder.nativeOrder())
             .asFloatBuffer()
-    }
-
-    private fun createProgram(vertexSource: String, fragmentSource: String): Int {
-        val vertexShader = compileShader(GLES20.GL_VERTEX_SHADER, vertexSource)
-        val fragmentShader = compileShader(GLES20.GL_FRAGMENT_SHADER, fragmentSource)
-        val program = GLES20.glCreateProgram()
-        GLES20.glAttachShader(program, vertexShader)
-        GLES20.glAttachShader(program, fragmentShader)
-        GLES20.glLinkProgram(program)
-        val linkStatus = IntArray(1)
-        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linkStatus, 0)
-        if (linkStatus[0] == 0) {
-            val log = GLES20.glGetProgramInfoLog(program)
-            GLES20.glDeleteProgram(program)
-            throw RuntimeException("OpenGL program link failed: $log")
-        }
-        GLES20.glDeleteShader(vertexShader)
-        GLES20.glDeleteShader(fragmentShader)
-        return program
-    }
-
-    private fun compileShader(type: Int, source: String): Int {
-        val shader = GLES20.glCreateShader(type)
-        GLES20.glShaderSource(shader, source)
-        GLES20.glCompileShader(shader)
-        val compileStatus = IntArray(1)
-        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, compileStatus, 0)
-        if (compileStatus[0] == 0) {
-            val log = GLES20.glGetShaderInfoLog(shader)
-            GLES20.glDeleteShader(shader)
-            Log.e(TAG, "Shader compile failed: $log")
-            throw RuntimeException("OpenGL shader compile failed: $log")
-        }
-        return shader
     }
 }

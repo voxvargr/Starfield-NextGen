@@ -14,12 +14,13 @@ def existingSigningStore = providers.environmentVariable('STARFIELD_SIGNING_STOR
 
 android {
     namespace 'com.starfieldwallpaper.app'
-    compileSdk 34
+    compileSdk 36
 
     defaultConfig {
         applicationId "com.starfieldwallpaper.app"
         minSdk 24
-        targetSdk 34
+        targetSdk 36
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         versionCode 2
         versionName "2.1.1"
     }
@@ -54,4 +55,5 @@ dependencies {
     implementation 'com.google.android.material:material:1.10.0'
     implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
     testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
 }

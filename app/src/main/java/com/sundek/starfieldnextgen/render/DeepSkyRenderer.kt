@@ -1,7 +1,6 @@
 package com.sundek.starfieldnextgen.render
 
 import android.opengl.GLES20
-import android.util.Log
 import com.sundek.starfieldnextgen.settings.AstronomyFeatureGate
 import com.sundek.starfieldnextgen.settings.AstronomyStyle
 import com.sundek.starfieldnextgen.settings.PreviewObject
@@ -134,7 +133,6 @@ class DeepSkyRenderer(
     }
 
     private companion object {
-        const val TAG = "DeepSkyRenderer"
         const val FLOAT_BYTES = 4
         const val VERTICES_PER_QUAD = 6
         const val OBJECT_FLOATS = 16
@@ -1717,44 +1715,4 @@ class DeepSkyRenderer(
         ByteBuffer.allocateDirect(floatCount * FLOAT_BYTES)
             .order(ByteOrder.nativeOrder())
             .asFloatBuffer()
-
-    private fun createProgram(vertexSource: String, fragmentSource: String): Int {
-        val vertexShader = compileShader(GLES20.GL_VERTEX_SHADER, vertexSource)
-        val fragmentShader = try {
-            compileShader(GLES20.GL_FRAGMENT_SHADER, fragmentSource)
-        } catch (failure: RuntimeException) {
-            GLES20.glDeleteShader(vertexShader)
-            throw failure
-        }
-        val program = GLES20.glCreateProgram()
-        GLES20.glAttachShader(program, vertexShader)
-        GLES20.glAttachShader(program, fragmentShader)
-        GLES20.glLinkProgram(program)
-        val linkStatus = IntArray(1)
-        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linkStatus, 0)
-        GLES20.glDeleteShader(vertexShader)
-        GLES20.glDeleteShader(fragmentShader)
-        if (linkStatus[0] == 0) {
-            val log = GLES20.glGetProgramInfoLog(program)
-            GLES20.glDeleteProgram(program)
-            Log.e(TAG, "Program link failed: $log")
-            throw RuntimeException("Deep-sky OpenGL program link failed: $log")
-        }
-        return program
-    }
-
-    private fun compileShader(type: Int, source: String): Int {
-        val shader = GLES20.glCreateShader(type)
-        GLES20.glShaderSource(shader, source)
-        GLES20.glCompileShader(shader)
-        val compileStatus = IntArray(1)
-        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, compileStatus, 0)
-        if (compileStatus[0] == 0) {
-            val log = GLES20.glGetShaderInfoLog(shader)
-            GLES20.glDeleteShader(shader)
-            Log.e(TAG, "Shader compile failed: $log")
-            throw RuntimeException("Deep-sky OpenGL shader compile failed: $log")
-        }
-        return shader
-    }
 }
