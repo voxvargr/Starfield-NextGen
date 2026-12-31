@@ -1,1 +1,1 @@
-2.3.0 adds slowly rotating galaxies and flights through sparse stretches and dense star bands.
+2.4.0 adds OpenGL ES 3.1 star motion, volumetric nebulae, improved lighting and closer galaxy passes with more stars in the outer arms.

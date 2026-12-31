@@ -11,6 +11,7 @@ import java.util.Random
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 /** Exercise real GLES drivers without changing the installed wallpaper or its preferences. */
@@ -34,16 +35,83 @@ class RendererEglTest {
         return total.toDouble() / a.size
     }
 
-    private fun renderSequence(context: Context): List<ByteArray> {
+    @Test fun computeAndVolumesSurviveRecreationAndQualityChanges() {
+        val context = InstrumentationRegistry.getInstrumentation().context
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        assumeTrue(manager.deviceConfigurationInfo.reqGlEsVersion >= 0x30001)
+        val first = renderSequence(context, advanced = true)
+        val replay = renderSequence(context, advanced = true)
+        assertTrue(difference(first[0], first[1]) > 0.05)
+        for (i in first.indices) assertTrue(difference(first[i], replay[i]) < 1.0)
+    }
+
+    @Test fun gpuMovesAResidentStarWithoutAnotherSeed() {
+        val context = InstrumentationRegistry.getInstrumentation().context
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        assumeTrue(manager.deviceConfigurationInfo.reqGlEsVersion >= 0x30001)
+        val config = StarfieldPrefs.read(context).copy(flightSpeed = 0.5f,
+            starMinBrightness = 1f, starMaxBrightness = 1f)
+        withRenderer(context, advanced = true) {
+            val field = GpuStarField(1)
+            try {
+                field.init()
+                GLES20.glViewport(0, 0, 256, 256)
+                GLES20.glClearColor(0f, 0f, 0f, 1f)
+                field.reset(0, true, 1f, 1f)
+                val pixels = ByteBuffer.allocateDirect(256 * 4)
+                repeat(2) { frame ->
+                    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                    field.begin()
+                    val fresh = field.enqueue(0, 1f)
+                    assertEquals(frame == 0, fresh)
+                    if (fresh) field.seed(0.25f, 0f, 1f, 1f, 0f, 0f, 1f, 2f, 1f, 1f, 1f, 1f)
+                    field.draw(0.5f, config, 1f, 1f, 0f, false, 0f, 0f, 0f, 0f)
+                    GLES20.glReadPixels(0, 128, 256, 1, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels)
+                    val peak = (0..255).maxBy { pixels.get(it * 4).toInt() and 255 }
+                    // Depth drops from 1 to .75 to .5. The same point moves radially outward.
+                    val expected = 128f + 32f / (0.75f - frame * 0.25f)
+                    assertEquals(expected, peak + 0.5f, 1.5f)
+                }
+            } finally {
+                field.release()
+            }
+        }
+    }
+
+    @Test fun starsResolveAroundTheIncomingGalaxyAndDisappearWithTheLayer() {
+        val context = InstrumentationRegistry.getInstrumentation().context
+        StarfieldPrefs.prefs(context).edit().clear()
+            .putInt(StarfieldPrefs.KEY_DEEP_SKY_AMOUNT, 80)
+            .putInt(StarfieldPrefs.KEY_FLIGHT_SPEED, 38)
+            .apply()
+        val flight = GlStarfieldRenderer.Flight(Random(42).nextLong())
+        withRenderer(context, flight) { renderer ->
+            renderer.resize(128, 256)
+            renderer.draw(1f / 30f)
+            val distant = flight.galaxies.pointCount
+            repeat(210) { renderer.draw(1f / 30f) }
+            assertTrue(distant > 0 && flight.galaxies.pointCount > 2 * distant)
+            StarfieldPrefs.prefs(context).edit().putInt(StarfieldPrefs.KEY_DEEP_SKY_AMOUNT, 0).apply()
+            renderer.reloadSettings()
+            renderer.draw(1f / 30f)
+            assertEquals(0, flight.galaxies.pointCount)
+        }
+    }
+
+    private fun renderSequence(context: Context, advanced: Boolean = false): List<ByteArray> {
         val prefs = StarfieldPrefs.prefs(context)
         prefs.edit().clear()
             .putInt(StarfieldPrefs.KEY_DEEP_SKY_AMOUNT, 80)
             .putBoolean(StarfieldPrefs.KEY_BRIGHT_EVENTS, false)
             .apply()
-        return withRenderer(context) { renderer ->
+        return withRenderer(context, advanced = advanced) { renderer ->
             renderer.resize(255, 511)
             renderer.reloadSettings()
             val first = capture(renderer, 255, 511)
+            val stats = renderer.snapshotStats()
+            assertTrue(stats.visibleNebulas > 0)
+            if (advanced) assertTrue(stats.gpuStars > stats.renderedStars / 2)
+            else assertEquals(0, stats.gpuStars)
             assertTrue(renderer.snapshotStats().visibleGalaxies > 0)
             val second = capture(renderer, 255, 511)
             prefs.edit().putBoolean(StarfieldPrefs.KEY_ECONOMICAL_CLOUDS, true).apply()
@@ -108,6 +176,7 @@ class RendererEglTest {
     private fun <T> withRenderer(
         context: Context,
         flight: GlStarfieldRenderer.Flight = GlStarfieldRenderer.Flight(Random(42).nextLong()),
+        advanced: Boolean = false,
         draw: (GlStarfieldRenderer) -> T
     ): T {
         val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
@@ -118,7 +187,7 @@ class RendererEglTest {
             val configs = arrayOfNulls<EGLConfig>(1)
             val attrs = intArrayOf(
                 EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
-                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_RENDERABLE_TYPE, if (advanced) 0x40 else EGL14.EGL_OPENGL_ES2_BIT,
                 EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
                 EGL14.EGL_NONE
             )
@@ -127,13 +196,14 @@ class RendererEglTest {
             val config = checkNotNull(configs[0])
             val size = intArrayOf(EGL14.EGL_WIDTH, 512, EGL14.EGL_HEIGHT, 512, EGL14.EGL_NONE)
             surface = EGL14.eglCreatePbufferSurface(display, config, size, 0)
-            val version = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
+            val version = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, if (advanced) 3 else 2, EGL14.EGL_NONE)
             gl = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, version, 0)
             check(surface != EGL14.EGL_NO_SURFACE && gl != EGL14.EGL_NO_CONTEXT)
             check(EGL14.eglMakeCurrent(display, surface, surface, gl))
-            val renderer = GlStarfieldRenderer(context, random = Random(42), flight = flight)
+            val renderer = GlStarfieldRenderer(context, random = Random(42), flight = flight, preferEs31 = advanced)
             try {
                 renderer.init()
+                assertEquals(advanced, renderer.usingEs31)
                 return draw(renderer)
             } finally {
                 renderer.release()

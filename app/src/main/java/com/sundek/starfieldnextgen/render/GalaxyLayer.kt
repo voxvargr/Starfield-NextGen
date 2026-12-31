@@ -11,12 +11,13 @@ import kotlin.math.ln
 import kotlin.math.min
 import kotlin.math.sin
 
-/** Small, slow layer between the distant specks and the passing clouds. */
+/** Inclined disks and their surrounding stars, behind the passing clouds. */
 internal class GalaxyLayer(private val random: Random) {
     private val galaxies = Array(6) { GalaxyFlight(it, random) }
     private val buffer = ByteBuffer.allocateDirect(galaxies.size * 6 * VERTEX_FLOATS * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer()
     private val knots = FloatArray(KNOT_COUNT * 4)
+    private val revealDepth = FloatArray(KNOT_COUNT)
     private var knotSeed = -1f
     val points = ByteBuffer.allocateDirect(KNOT_COUNT * 7 * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer()
@@ -36,34 +37,48 @@ internal class GalaxyLayer(private val random: Random) {
         knotSeed = seed
         val rng = Random(seed.toRawBits().toLong())
         for (i in knots.indices step 4) {
-            val r = 0.075f + 0.77f * rng.nextFloat()
+            val outer = i >= INNER_COUNT * 4
+            val r = if (outer) 0.50f + 0.85f * rng.nextFloat() else 0.075f + 0.77f * rng.nextFloat()
             val angle = -ln(0.14f + r) * (3.3f + seed * 1.75f) - seed * 6.28f +
-                (if (rng.nextBoolean()) 0f else 3.141593f) + (rng.nextFloat() - 0.5f) * 1.25f
+                (if (rng.nextBoolean()) 0f else 3.141593f) +
+                (rng.nextFloat() - 0.5f) * (if (outer) 1.6f + r * r else 1.25f)
             knots[i] = r
             knots[i + 1] = angle
-            knots[i + 2] = (rng.nextFloat() - rng.nextFloat()) * (0.18f - 0.12f * r)
-            knots[i + 3] = (0.18f + rng.nextFloat() * 0.82f) * (1f - r * r)
+            knots[i + 2] = (rng.nextFloat() - rng.nextFloat()) *
+                (if (outer) 0.11f + 0.17f * r else 0.18f - 0.12f * r)
+            val light = 0.18f + rng.nextFloat() * 0.82f
+            knots[i + 3] = light * (if (outer) 1.16f - 0.43f * r else 1f - r * r)
+            // Bright associations resolve first, followed by a much fainter outer disk.
+            revealDepth[i / 4] = if (outer) 0.24f + 0.15f * light + 0.13f * rng.nextFloat() else 0.59f
         }
     }
 
     private fun projectKnots(g: GalaxyFlight, alpha: Float, size: Float) {
-        val reveal = ((0.59f - g.depth) / 0.32f).coerceIn(0f, 1f)
-        if (reveal <= 0f) return
+        if (g.depth >= 0.59f) return
         if (g.seed != knotSeed) seedKnots(g.seed)
         for (i in knots.indices step 4) {
+            val outer = i >= INNER_COUNT * 4
+            val progress = (revealDepth[i / 4] - g.depth) / (if (outer) 0.15f else 0.32f)
+            if (progress <= 0f) continue
+            val t = min(progress, 1f)
+            val reveal = t * t * (3f - 2f * t)
             val r = knots[i]
             val angle = knots[i + 1] + g.rotationAt(r)
             val u = cos(angle) * r
             val v = sin(angle) * r
             val h = knots[i + 2]
             val w = g.clipW(v, h)
+            if (w <= 0.018f) continue
             val x = g.clipX(u, v, h) / w
             val y = g.clipY(u, v, h) / w
             if (x !in -1f..1f || y !in -1f..1f) continue
             val light = knots[i + 3]
-            val diameter = (size * (0.00065f + 0.0008f * light) / w).coerceIn(1.6f, 6f)
+            val diameter = (size * (0.00075f + 0.0014f * light) / w).coerceIn(1.7f, 9f)
+            val warm = outer && i % 12 == 0
             points.put(x).put(y).put(diameter)
-            points.put(0.64f + 0.3f * light).put(0.78f).put(1f).put(alpha * reveal * light * 0.63f)
+            if (warm) points.put(1f).put(0.84f).put(0.67f)
+            else points.put(0.64f + 0.3f * light).put(0.78f).put(1f)
+            points.put(alpha * reveal * light * if (outer) 0.88f else 0.68f)
             pointCount++
         }
     }
@@ -137,7 +152,8 @@ internal class GalaxyLayer(private val random: Random) {
 
     private companion object {
         const val VERTEX_FLOATS = 9
-        const val KNOT_COUNT = 480
+        const val INNER_COUNT = 480
+        const val KNOT_COUNT = INNER_COUNT + 1440
         val CORNERS = intArrayOf(0, 1, 3, 0, 3, 2)
         const val VERTEX = """
             attribute vec3 a_Position;
@@ -172,6 +188,7 @@ internal class GalaxyLayer(private val random: Random) {
                 float phase = theta + twist + seed * 6.28 + (clouds.r - 0.5) * 1.7;
                 float arm = pow(0.5 + 0.5 * cos(phase * 2.0), 3.0);
                 float filaments = texture2D(u_Noise, p * 1.26 + vec2(2.7 * seed, seed)).b;
+                float wisps = texture2D(u_Noise, p * 3.7 + clouds.rg * 0.13).g;
                 float dust = smoothstep(0.52, 0.83, clouds.g + 0.23 * cos(phase * 2.0 + 1.2));
                 float lanes = smoothstep(0.20, 0.74, clouds.g + 0.16 * sin(phase * 4.0));
                 float edgeOn = 1.0 - smoothstep(0.26, 0.53, v_Params.y);
@@ -181,7 +198,8 @@ internal class GalaxyLayer(private val random: Random) {
                 float knots = smoothstep(0.54, 0.83, 0.63 * clouds.b + 0.37 * filaments);
                 vec3 blue = mix(vec3(0.36,0.55,0.98), vec3(0.86,0.58,0.78), seed);
                 vec3 light = vec3(1.0,0.82,0.60) * (bulge + 0.23 * disk);
-                light += blue * disk * (0.26 + arm * (0.65 + 1.7 * knots)) * (0.28 + lanes);
+                light += blue * disk * (0.26 + arm * (0.65 + 1.7 * knots)) * (0.28 + lanes)
+                    * (0.64 + 0.78 * wisps);
                 gl_FragColor = vec4(light * (1.0 - 0.84 * lane) * (1.0 - 0.50 * dust * smoothstep(0.04, 0.20, r)), v_Params.z);
             }
         """

@@ -30,7 +30,8 @@ internal class GlStarfieldRenderer(
     private val context: Context,
     private val allowPreviewTestRequests: Boolean = false,
     private val random: Random = Random(),
-    flight: Flight = Flight(random.nextLong())
+    flight: Flight = Flight(random.nextLong()),
+    private val preferEs31: Boolean = true
 ) {
     private companion object {
         const val TAG = "GlStarfieldRenderer"
@@ -121,6 +122,7 @@ internal class GlStarfieldRenderer(
         val renderedFlybySystems: Int,
         val qualityScale: Float,
         val visibleStars: Int,
+        val gpuStars: Int,
         val visiblePlanets: Int,
         val visibleFlybySystems: Int,
         val visibleFlybyPlanets: Int,
@@ -397,6 +399,9 @@ internal class GlStarfieldRenderer(
     private var starProgram = 0
     private var lineProgram = 0
     private var nebulaProgram = 0
+    private var gpuStars: GpuStarField? = null
+    private var volume: VolumeNebula? = null
+    val usingEs31 get() = gpuStars != null && volume != null
     private var supernovaProgram = 0
     private var pulsarProgram = 0
     private var stellarPhenomenaProgram = 0
@@ -509,12 +514,35 @@ internal class GlStarfieldRenderer(
     // while a single preview or Preview All item is on screen.
     private var previewVisualIsolationActive = false
 
+    private fun initStarAndCloudPath() {
+        val version = GLES20.glGetString(GLES20.GL_VERSION).orEmpty()
+        if (preferEs31 && Regex("""OpenGL ES 3\.[1-9]""").containsMatchIn(version)) {
+            val field = GpuStarField(maxStars)
+            val clouds = VolumeNebula()
+            try {
+                field.init()
+                clouds.init()
+                gpuStars = field
+                volume = clouds
+                nebulaProgram = clouds.program
+                Log.i(TAG, "ES 3.1 compute stars and volumetric nebulae enabled on $version")
+                return
+            } catch (e: RuntimeException) {
+                clouds.release()
+                field.release()
+                Log.w(TAG, "ES 3.1 setup failed, using compatibility renderer", e)
+            }
+        }
+        nebulaProgram = createProgram(NEBULA_VERTEX_SHADER, NEBULA_FRAGMENT_SHADER)
+        Log.i(TAG, "ES 2.0 compatibility renderer on $version")
+    }
+
     fun init() {
         if (initialized) return
         backdropProgram = createProgram(BACKDROP_VERTEX_SHADER, BACKDROP_FRAGMENT_SHADER)
         starProgram = createProgram(STAR_VERTEX_SHADER, STAR_FRAGMENT_SHADER)
         lineProgram = createProgram(LINE_VERTEX_SHADER, LINE_FRAGMENT_SHADER)
-        nebulaProgram = createProgram(NEBULA_VERTEX_SHADER, NEBULA_FRAGMENT_SHADER)
+        initStarAndCloudPath()
         supernovaProgram = createProgram(SUPERNOVA_VERTEX_SHADER, SUPERNOVA_FRAGMENT_SHADER)
         pulsarProgram = createProgram(PULSAR_VERTEX_SHADER, PULSAR_FRAGMENT_SHADER)
         if (AstronomyFeatureGate.EXTENDED_OBJECTS_ENABLED) {
@@ -914,7 +942,10 @@ internal class GlStarfieldRenderer(
         if (backdropProgram != 0) GLES20.glDeleteProgram(backdropProgram)
         if (starProgram != 0) GLES20.glDeleteProgram(starProgram)
         if (lineProgram != 0) GLES20.glDeleteProgram(lineProgram)
-        if (nebulaProgram != 0) GLES20.glDeleteProgram(nebulaProgram)
+        gpuStars?.release()
+        gpuStars = null
+        if (volume != null) volume?.release() else if (nebulaProgram != 0) GLES20.glDeleteProgram(nebulaProgram)
+        volume = null
         if (supernovaProgram != 0) GLES20.glDeleteProgram(supernovaProgram)
         if (pulsarProgram != 0) GLES20.glDeleteProgram(pulsarProgram)
         if (stellarPhenomenaProgram != 0) GLES20.glDeleteProgram(stellarPhenomenaProgram)
@@ -946,6 +977,7 @@ internal class GlStarfieldRenderer(
             renderedFlybySystems = statsRenderedFlybySystems,
             qualityScale = runtimeQualityScale,
             visibleStars = statsVisibleStars,
+            gpuStars = gpuStars?.count ?: 0,
             visiblePlanets = statsVisiblePlanets,
             visibleFlybySystems = statsVisibleFlybySystems,
             visibleFlybyPlanets = statsVisibleFlybyPlanets,
@@ -1839,6 +1871,8 @@ internal class GlStarfieldRenderer(
         val pxToNdcY = 2f / height.toFloat()
         val starTemperature = config.starTemperature.coerceIn(-1f, 1f)
 
+        val gpu = gpuStars
+        gpu?.begin()
         for (i in 0 until loopCount) {
             val forcedPreviewStar = forcedPreviewUsesStarZero && i == 0
             if (!starQualityEnabled[i]) {
@@ -1861,6 +1895,16 @@ internal class GlStarfieldRenderer(
             }
             val qualityAlpha = starQualityFade[i]
             statsRenderedStars++
+            if (gpu != null && gpu.owns(i)) {
+                if (gpu.expired(i)) {
+                    recycleOrRetireStar(i, targetCount)
+                } else if (gpu.enqueue(i, qualityAlpha)) {
+                    gpu.seed(starX[i], starY[i], starZ[i], starSpawnFade[i],
+                        starDriftX[i], starDriftY[i], starSpeed[i], starBaseSize[i],
+                        starR[i], starG[i], starB[i], starLuminosity[i] * typeBrightness(starType[i]))
+                }
+                continue
+            }
             val previousProjectedX = projectX(starX[i], max(starZ[i], STAR_NEAR_EXIT_Z))
             val previousProjectedY = projectY(starY[i], max(starZ[i], STAR_NEAR_EXIT_Z))
             var rawProjectedX: Float
@@ -2054,13 +2098,7 @@ internal class GlStarfieldRenderer(
             val maxBrightness = max(config.starMinBrightness, config.starMaxBrightness).coerceIn(0.02f, 2.2f)
             val distanceBrightness = minBrightness + (maxBrightness - minBrightness) * distanceCurve
             var alpha = distanceBrightness * starLuminosity[i] * fadeIn
-            alpha *= when (starType[i]) {
-                TYPE_NEUTRON -> 0.42f
-                TYPE_BROWN_DWARF -> 0.60f
-                TYPE_RED_GIANT -> 1.08f
-                TYPE_BLUE_GIANT -> 1.12f
-                else -> 1f
-            }
+            alpha *= typeBrightness(starType[i])
             val eclipseLight = eclipsingBinaryLightFactor(i)
             alpha *= eclipseLight
             val forcedFlareShowcase = i == 0 &&
@@ -2479,6 +2517,10 @@ internal class GlStarfieldRenderer(
             drawLineBuffer(lineBuffer, trailVertexCount)
         }
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
+        gpu?.draw(dt, config, aspect, FIELD_OF_VIEW, realisticStarCoreWhitening(),
+            config.trailsEnabled && !config.reducedMotion && !previewVisualIsolationActive,
+            blackHoleProjectedX[0], blackHoleProjectedY[0],
+            if (blackHoleLensActive[0]) blackHoleInfluenceRadius[0] else 0f, blackHoleCoreRadius[0])
         if (stellarPhenomenaVertexCount > 0) {
             stellarPhenomenaBuffer.flip()
             drawStellarPhenomenaBuffer(stellarPhenomenaBuffer, stellarPhenomenaVertexCount)
@@ -2861,7 +2903,8 @@ internal class GlStarfieldRenderer(
         val count = effectiveNebulaCount()
         nebulaBuffer.clear()
         var vertexCount = 0
-        val lobeCount = effectiveNebulaLobes()
+        val clouds = volume
+        val lobeCount = if (clouds == null) effectiveNebulaLobes() else 1
         val motion = config.nebulaMotion.coerceIn(0f, 1f)
         val realismMotionScale = when (config.astronomyStyle) {
             AstronomyStyle.CINEMATIC -> 1f
@@ -2914,14 +2957,14 @@ internal class GlStarfieldRenderer(
             val alphaBase = (0.063f * config.backgroundBrightness * config.nebulaBrightness * (0.70f + closeBoost * 1.22f) / displayZ.pow(0.08f) * fullFade).coerceIn(0f, 0.46f)
             if (alphaBase <= 0.0015f) continue
 
-            val w = softSize
-            val h = softSize * (0.64f + 0.14f * sin(nebulaRot[i]))
+            val w = softSize * if (clouds == null) 1f else 1.25f
+            val h = w * (0.64f + 0.14f * sin(nebulaRot[i]))
             if (projectedX + w * 1.35f < -1.28f || projectedX - w * 1.35f > 1.28f || projectedY + h * 1.35f < -1.28f || projectedY - h * 1.35f > 1.28f) {
                 continue
             }
 
-            val uvScale = 0.74f + closeBoost * 0.62f
-            val uBase = nebulaUvX[i]
+            val uvScale = if (clouds == null) 0.74f + closeBoost * 0.62f else 1f
+            val uBase = nebulaUvX[i] + if (clouds == null) 0f else distanceProgress * 0.028f
             val vBase = nebulaUvY[i]
             val nebulaRed = intensifiedColor(nebulaR[i], paletteIntensity)
             val nebulaGreen = intensifiedColor(nebulaG[i], paletteIntensity)
@@ -2967,10 +3010,12 @@ internal class GlStarfieldRenderer(
 
         if (vertexCount == 0) return
         nebulaBuffer.flip()
-        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glBlendFunc(if (clouds == null) GLES20.GL_SRC_ALPHA else GLES20.GL_ONE,
+            GLES20.GL_ONE_MINUS_SRC_ALPHA)
         GLES20.glUseProgram(nebulaProgram)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, nebulaTexture)
+        if (clouds == null) GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, nebulaTexture)
+        else clouds.bind(reducedBackground)
         GLES20.glUniform1i(nebulaTextureHandle, 0)
         val stride = NEBULA_FLOATS * FLOAT_SIZE_BYTES
         nebulaBuffer.position(8)
@@ -2991,7 +3036,7 @@ internal class GlStarfieldRenderer(
         GLES20.glDisableVertexAttribArray(nebulaNoiseHandle)
         GLES20.glDisableVertexAttribArray(nebulaColorHandle)
         nebulaBuffer.position(0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+        if (clouds == null) GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0) else clouds.unbind()
     }
 
     private fun applyBlackHoleLensing(x: Float, y: Float, alpha: Float): FloatArray {
@@ -3081,6 +3126,14 @@ internal class GlStarfieldRenderer(
         GLES20.glDisableVertexAttribArray(linePositionHandle)
         GLES20.glDisableVertexAttribArray(lineColorHandle)
         buffer.position(0)
+    }
+
+    private fun typeBrightness(type: Int) = when (type) {
+        TYPE_NEUTRON -> 0.42f
+        TYPE_BROWN_DWARF -> 0.60f
+        TYPE_RED_GIANT -> 1.08f
+        TYPE_BLUE_GIANT -> 1.12f
+        else -> 1f
     }
 
     private fun realisticStarCoreWhitening(): Float = when (config.astronomyStyle) {
@@ -3766,6 +3819,8 @@ internal class GlStarfieldRenderer(
         starEclipsingBinary[i] = false
 
         val closeRoute = abs(screenX) < 0.30f && abs(screenY) < 0.30f
+        // Keep the preview slot and stars with close encounters or individual effects on the CPU.
+        gpuStars?.reset(i, i != 0 && !closeRoute && !starPlanetaryNebula[i], z, starSpeed[i])
         if (starType[i] == TYPE_NEUTRON) {
             starIsBinary[i] = closeRoute && random.nextFloat() < (config.binaryChance * 0.55f).coerceIn(0f, 0.24f)
             starIsSystem[i] = false

@@ -7,6 +7,7 @@ import android.opengl.EGLConfig
 import android.opengl.EGLContext
 import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
+import android.opengl.GLES20
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -42,6 +43,9 @@ internal class GlWallpaperThread(
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private val flight = GlStarfieldRenderer.Flight(Random().nextLong())
     private var renderer: GlStarfieldRenderer? = null
+    private var preferEs31 = true
+    private var es31Failed = false
+    private var checkFirstFrame = false
     private var frameRateHintFps = -1
     private var performanceScale = 1f
     private var platformFrameCapFps = 0
@@ -153,6 +157,14 @@ internal class GlWallpaperThread(
         handler.removeCallbacks(retry)
         if (stopped || !visible || width <= 0 || height <= 0 || !surface.isValid) return idle()
         if (settingsReloadRequested) {
+            val advanced = prefs.getBoolean(StarfieldPrefs.KEY_ES31, true)
+            if (advanced != preferEs31) {
+                preferEs31 = advanced
+                es31Failed = false
+                releaseGlResources()
+                lastFrame = 0L
+                windowStart = 0L
+            }
             val newRequested = StarfieldPrefs.targetFps(prefs)
             val adaptive = StarfieldPrefs.adaptiveQualityEnabled(prefs)
             if (requested != newRequested || adaptiveQuality != adaptive) {
@@ -226,6 +238,14 @@ internal class GlWallpaperThread(
         lastFrame = vsync
         val start = System.nanoTime()
         current.draw(dt)
+        if (checkFirstFrame) {
+            checkFirstFrame = false
+            val errorCode = GLES20.glGetError()
+            if (errorCode != GLES20.GL_NO_ERROR) {
+                es31Failed = true
+                error("First ES 3.1 draw failed (0x${errorCode.toString(16)}), reverting to ES 2")
+            }
+        }
         val drawNs = System.nanoTime() - start
         if (!EGL14.eglSwapBuffers(eglDisplay, eglSurface)) {
             error("eglSwapBuffers failed: 0x${EGL14.eglGetError().toString(16)}")
@@ -293,7 +313,7 @@ internal class GlWallpaperThread(
             TAG,
             String.format(
                 Locale.US,
-                "perf fps=%.1f/%d request=%d cap=%d frameMs=%.2f/%.2f drawMs=%.2f/%.2f missed=%d quality=%.2f size=%dx%d powerSave=%s stars=%d/%d/%d planets=%d flybys=%d/%d/%d flybyPlanets=%d dust=%d nebulas=%d comets=%d blackHoles=%d lenses=%d supernovas=%d/%d pulsars=%d planetaryNebulas=%d flares=%d novae=%d eclipsing=%d deep=%d galaxies=%d clusters=%d/%d remnants=%d protostars=%d bow=%d wr=%d galaxyLenses=%d asteroids=%d rogues=%d extinction=%s resolved=%d/%d droppedBodies=%d",
+                "perf fps=%.1f/%d request=%d cap=%d frameMs=%.2f/%.2f drawMs=%.2f/%.2f missed=%d quality=%.2f size=%dx%d powerSave=%s cpuVisible=%d gpuSubmitted=%d stars=%d/%d planets=%d flybys=%d/%d/%d flybyPlanets=%d dust=%d nebulas=%d comets=%d blackHoles=%d lenses=%d supernovas=%d/%d pulsars=%d planetaryNebulas=%d flares=%d novae=%d eclipsing=%d deep=%d galaxies=%d clusters=%d/%d remnants=%d protostars=%d bow=%d wr=%d galaxyLenses=%d asteroids=%d rogues=%d extinction=%s resolved=%d/%d droppedBodies=%d",
                 actualFps,
                 targetFps,
                 requested,
@@ -308,6 +328,7 @@ internal class GlWallpaperThread(
                 height,
                 powerSave,
                 rendererStats.visibleStars,
+                rendererStats.gpuStars,
                 rendererStats.renderedStars,
                 rendererStats.configuredStars,
                 rendererStats.visiblePlanets,
@@ -428,8 +449,10 @@ internal class GlWallpaperThread(
             resizeRequested = true
         }
         if (renderer == null) {
-            renderer = GlStarfieldRenderer(appContext, allowPreviewTestRequests, flight = flight).also {
+            renderer = GlStarfieldRenderer(appContext, allowPreviewTestRequests,
+                flight = flight, preferEs31 = preferEs31 && !es31Failed).also {
                 it.init()
+                checkFirstFrame = it.usingEs31
                 it.setPerformanceScale(requestedPerformanceScale())
             }
             settingsReloadRequested = true
@@ -443,6 +466,18 @@ internal class GlWallpaperThread(
     }
 
     private fun initEgl() {
+        if (!preferEs31 || es31Failed) return createEgl(2)
+        try {
+            createEgl(3)
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "ES 3 context unavailable, retrying ES 2", error)
+            es31Failed = true
+            releaseEgl()
+            createEgl(2)
+        }
+    }
+
+    private fun createEgl(clientVersion: Int) {
         eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
         if (eglDisplay == EGL14.EGL_NO_DISPLAY) throw RuntimeException("Unable to get EGL display")
 
@@ -452,7 +487,8 @@ internal class GlWallpaperThread(
         }
 
         val attribList = intArrayOf(
-            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGL14.EGL_RENDERABLE_TYPE, if (clientVersion == 3) 0x40 else EGL14.EGL_OPENGL_ES2_BIT,
+            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
             EGL14.EGL_RED_SIZE, 8,
             EGL14.EGL_GREEN_SIZE, 8,
             EGL14.EGL_BLUE_SIZE, 8,
@@ -469,7 +505,7 @@ internal class GlWallpaperThread(
         val eglConfig = configs[0] ?: throw RuntimeException("EGL config was null")
 
         val contextAttribs = intArrayOf(
-            EGL14.EGL_CONTEXT_CLIENT_VERSION, 2,
+            EGL14.EGL_CONTEXT_CLIENT_VERSION, clientVersion,
             EGL14.EGL_NONE
         )
         eglContext = EGL14.eglCreateContext(eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, contextAttribs, 0)

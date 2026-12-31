@@ -32,6 +32,7 @@
     <string name="label_galaxy_density">Galaxy density</string>
     <string name="label_foreground_encounter_frequency">Foreground encounter frequency</string>
     <string name="label_performance">Performance</string>
+    <string name="label_es31">OpenGL ES 3.1 effects</string>
     <string name="label_half_resolution_background">Half-resolution background</string>
     <string name="label_adaptive_quality">Adaptive quality</string>
     <string name="label_performance_stats_in_logcat">Performance stats in logcat</string>

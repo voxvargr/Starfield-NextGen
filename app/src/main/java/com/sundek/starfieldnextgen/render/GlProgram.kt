@@ -1,6 +1,7 @@
 package com.sundek.starfieldnextgen.render
 
 import android.opengl.GLES20
+import android.opengl.GLES31
 import android.util.Log
 
 internal fun createProgram(vertexSource: String, fragmentSource: String): Int {
@@ -11,14 +12,19 @@ internal fun createProgram(vertexSource: String, fragmentSource: String): Int {
         GLES20.glDeleteShader(vertexShader)
         throw error
     }
+    return linkShaders(vertexShader, fragmentShader)
+}
+
+internal fun createComputeProgram(source: String) =
+    linkShaders(compileShader(GLES31.GL_COMPUTE_SHADER, source))
+
+private fun linkShaders(vararg shaders: Int): Int {
     val program = GLES20.glCreateProgram()
-    GLES20.glAttachShader(program, vertexShader)
-    GLES20.glAttachShader(program, fragmentShader)
+    for (shader in shaders) GLES20.glAttachShader(program, shader)
     GLES20.glLinkProgram(program)
     val linkStatus = IntArray(1)
     GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linkStatus, 0)
-    GLES20.glDeleteShader(vertexShader)
-    GLES20.glDeleteShader(fragmentShader)
+    for (shader in shaders) GLES20.glDeleteShader(shader)
     if (linkStatus[0] == 0) {
         val log = GLES20.glGetProgramInfoLog(program)
         GLES20.glDeleteProgram(program)

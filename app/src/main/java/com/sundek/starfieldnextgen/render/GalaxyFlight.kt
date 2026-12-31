@@ -39,11 +39,11 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
     private fun reset() {
         val angle = if (speed == 0f) (index + random.nextFloat() * 0.65f) * 1.0472f
             else random.nextFloat() * 6.283185f
-        val distance = if (close) 0.166f + random.nextFloat() * 0.048f else 0.23f + 0.32f * random.nextFloat()
+        val distance = if (close) 0.145f + random.nextFloat() * 0.038f else 0.23f + 0.32f * random.nextFloat()
         x = cos(angle) * distance
         y = sin(angle) * distance
         speed = if (close) 0.032f + random.nextFloat() * 0.008f else 0.014f + random.nextFloat() * 0.009f
-        radius = if (close) 0.17f else 0.03f + random.nextFloat() * 0.052f
+        radius = if (close) 0.29f else 0.038f + random.nextFloat() * 0.062f
         inclination = if (index % 3 == 1) 0.24f else 0.51f + random.nextFloat() * 0.36f
         val roll = random.nextFloat() * 6.283185f
         c = cos(roll)
@@ -85,7 +85,7 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
     }
 
     val opacity: Float get() {
-        val fade = min((1f - depth) / 0.16f, (depth - EXIT) / 0.075f).coerceIn(0f, 1f)
+        val fade = min((1f - depth) / 0.16f, (depth - EXIT) / 0.056f).coerceIn(0f, 1f)
         return brightness * fade * fade * (3f - 2f * fade)
     }
 
@@ -95,8 +95,8 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
     fun clipW(v: Float, h: Float = 0f) = depth + radius * FOV * (v * tilt + h * inclination)
 
     private companion object {
-        const val EXIT = 0.12f
+        const val EXIT = 0.11f
         // Half the short-axis view span at unit depth. Even the nearest rim stays in front.
-        const val FOV = 0.55f
+        const val FOV = 0.36f
     }
 }

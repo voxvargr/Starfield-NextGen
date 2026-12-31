@@ -8,6 +8,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GalaxyFlightTest {
+    @Test fun closeDiskSpansTheShortAxisBeforeTheCoreLeavesTheFrame() {
+        val random = Random(103)
+        repeat(48) {
+            val galaxy = GalaxyFlight(0, random)
+            while (galaxy.depth > 0.205f) galaxy.advance(1f / 30f)
+            assertTrue(galaxy.prepare(1080, 2342))
+            assertEquals(1f, galaxy.opacity, 0f)
+            assertTrue(abs(galaxy.clipX(0f, 0f)) < galaxy.depth)
+            assertTrue(abs(galaxy.clipY(0f, 0f)) < galaxy.depth)
+            val dx = (galaxy.clipX(1f, 0f) - galaxy.clipX(0f, 0f)) * 1080
+            val dy = (galaxy.clipY(1f, 0f) - galaxy.clipY(0f, 0f)) * 2342
+            val diameter = kotlin.math.sqrt(dx * dx + dy * dy) / galaxy.depth
+            assertTrue(diameter > 1.35f * 1080)
+        }
+    }
+
     @Test fun spinVariesByDiskAndRadiusWhileTheAxisStaysFixed() {
         val directions = mutableSetOf<Boolean>()
         val speeds = mutableSetOf<Int>()

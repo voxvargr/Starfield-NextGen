@@ -18,6 +18,8 @@ Galaxies rotate slowly, with the inner arms moving faster than the outskirts. Fl
 
 ## Power and performance
 
+**OpenGL ES 3.1 effects** enables GPU star motion and volumetric nebulae on supported devices. Turn it off in **Performance** to use the ES 2.0 renderer. Both modes show larger galaxy passes with stars emerging along the outer arms.
+
 The preview and live wallpaper share the same display-synchronized renderer. The preview reports delivered FPS, the requested limit and runtime quality. These numbers describe the preview surface. Android can deliver a different refresh rate on the home screen.
 
 - Battery Saver can pause motion, cap it to 30 FPS or leave the requested rate in place. An explicit event preview can briefly animate while paused.

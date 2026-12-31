@@ -98,6 +98,10 @@ class WallpaperSettingsActivity : Activity() {
         root.addView(section(getString(R.string.label_performance)) {
             addView(fpsSelector())
             addView(note(getString(R.string.rate_note)))
+            val manager = getSystemService(android.app.ActivityManager::class.java)
+            if ((manager?.deviceConfigurationInfo?.reqGlEsVersion ?: 0) >= 0x30001) {
+                addView(switchRow(getString(R.string.label_es31), StarfieldPrefs.KEY_ES31, true))
+            }
             addView(switchRow(getString(R.string.label_half_resolution_background), StarfieldPrefs.KEY_ECONOMICAL_CLOUDS, false))
             addView(powerSaveSelector())
             addView(switchRow(getString(R.string.label_adaptive_quality), StarfieldPrefs.KEY_ADAPTIVE_QUALITY, StarfieldPrefs.DEFAULT_ADAPTIVE_QUALITY))

@@ -186,7 +186,8 @@ class ResolvedBodyRenderer {
                 float z = sqrt(max(0.0, 1.0 - radius * radius));
                 vec3 surfaceNormal = normalize(vec3(p, z));
                 vec3 lightVector = normalize(vec3(lightDirection * 0.92, 0.42));
-                float diffuse = max(0.0, dot(surfaceNormal, lightVector));
+                float incidence = dot(surfaceNormal, lightVector);
+                float diffuse = max(0.0, incidence);
                 float illumination = 0.024 + diffuse * 0.976;
                 float limbDarkening = mix(0.38, 1.0, smoothstep(0.0, 0.78, z));
 
@@ -236,12 +237,19 @@ class ResolvedBodyRenderer {
                     * hasRings * smoothstep(-0.30, 0.35, dot(p, lightDirection));
                 surfaceColor *= 1.0 - ringShadow * 0.34;
 
-                float atmosphereRim = (1.0 - smoothstep(0.70, 1.0, z))
-                    * smoothstep(-0.08, 0.74, dot(p, lightDirection));
+                float grazing = pow(1.0 - z, 2.6);
+                float atmosphereRim = grazing * smoothstep(-0.16, 0.48, incidence);
                 float atmosphereStrength = planetType < 0.5 ? 0.07 : (planetType < 1.5 ? 0.11 : 0.17);
                 vec3 atmosphereColor = mix(surfaceColor, vec3(0.58, 0.79, 0.92), 0.70);
                 vec3 planetColor = surfaceColor * illumination * limbDarkening;
-                planetColor = mix(planetColor, atmosphereColor, atmosphereRim * atmosphereStrength);
+                float twilight = 1.0 - smoothstep(0.0, 0.19, abs(incidence));
+                planetColor += atmosphereStrength * (atmosphereColor * atmosphereRim * 1.7
+                    + vec3(0.42,0.17,0.08) * twilight * (0.35 + grazing));
+                if (planetType >= 1.5) {
+                    vec3 halfVector = normalize(lightVector + vec3(0.0,0.0,1.0));
+                    float specular = pow(max(0.0, dot(halfVector, surfaceNormal)), 36.0);
+                    planetColor += vec3(0.21,0.26,0.32) * specular * diffuse * (1.0 - ringShadow);
+                }
 
                 float frontRingAlpha = ringMask * ringFront * 0.70;
                 planetColor = mix(planetColor, ringColor, frontRingAlpha);

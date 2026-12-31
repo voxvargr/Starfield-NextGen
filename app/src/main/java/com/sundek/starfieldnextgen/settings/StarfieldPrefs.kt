@@ -150,6 +150,7 @@ object StarfieldPrefs {
     const val KEY_REDUCED_MOTION = "reduced_motion"
     const val KEY_BRIGHT_EVENTS = "bright_events"
     const val KEY_ECONOMICAL_CLOUDS = "economical_clouds"
+    const val KEY_ES31 = "prefer_es31"
     const val KEY_PREVIEW_OBJECT = "preview_object_requested"
     const val KEY_PREVIEW_ALL_ACTIVE = "preview_all_active"
     const val KEY_PREVIEW_ALL_CURRENT = "preview_all_current"
