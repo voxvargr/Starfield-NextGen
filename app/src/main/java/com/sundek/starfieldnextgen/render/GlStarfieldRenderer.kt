@@ -158,7 +158,7 @@ internal class GlStarfieldRenderer(
     /** Keep the route and disk phases when a hidden wallpaper releases its GL resources. */
     class Flight(seed: Long) {
         val galaxies = GalaxyLayer(Random(seed))
-        val regions = FlightRegions(Random(seed.inv()))
+        val regions = FlightRegions()
     }
 
     private val galaxyLayer = flight.galaxies
@@ -804,8 +804,11 @@ internal class GlStarfieldRenderer(
         val dt = if (config.reducedMotion) realDt * 0.32f else realDt
         runtimeQualityScale += (targetRuntimeQualityScale - runtimeQualityScale) * qualityBlend
         rendererAgeSeconds = (rendererAgeSeconds + dt).coerceAtMost(60f)
-        supernovaCooldownSeconds = (supernovaCooldownSeconds - dt).coerceAtLeast(0f)
-        pulsarFlybyCooldownSeconds = (pulsarFlybyCooldownSeconds - dt).coerceAtLeast(0f)
+        // Only spontaneous arrivals follow the local population. Active events
+        // and explicit previews keep their original clocks.
+        val eventTime = dt * (0.08f + 0.92f * regions.activity)
+        supernovaCooldownSeconds = (supernovaCooldownSeconds - eventTime).coerceAtLeast(0f)
+        pulsarFlybyCooldownSeconds = (pulsarFlybyCooldownSeconds - eventTime).coerceAtLeast(0f)
         stellarFlareCooldownSeconds = (stellarFlareCooldownSeconds - dt).coerceAtLeast(0f)
         classicalNovaCooldownSeconds = (classicalNovaCooldownSeconds - dt).coerceAtLeast(0f)
         if (forcedLocalPreviewObject != null) {
@@ -840,14 +843,15 @@ internal class GlStarfieldRenderer(
             forcedLocalPreviewObject == PreviewObject.COMET
 
         clock.advance(dt)
+        galaxyLayer.advance(dt, config, regions, effectiveStarCount())
         if (brightness > 0f) drawBackdrop(clock.backdropPhase)
-        galaxyLayer.draw(dt, config, width, height, nebulaTexture, offscreen)
-        regions.advance(config.flightSpeed * dt, galaxyLayer.armField.strength)
+        galaxyLayer.draw(config, width, height, nebulaTexture, offscreen, regions)
         if (galaxyLayer.pointCount > 0) drawPointBuffer(galaxyLayer.points, galaxyLayer.pointCount)
         if (AstronomyFeatureGate.EXTENDED_OBJECTS_ENABLED) {
             deepSkyRenderer.drawBackground(clock.legacyTime, config, runtimeQualityScale)
         }
         drawNebulas(dt)
+        galaxyLayer.drawInterior(config, width, height, nebulaTexture)
         if (offscreen) background.composite(width, height, backdropBuffer)
         // Populate the lens field before any star projection. The luminous disk and
         // opaque shadow are composited later, after every lensed star/body pass.
@@ -973,11 +977,11 @@ internal class GlStarfieldRenderer(
     fun snapshotStats(): RendererStats {
         return RendererStats(
             configuredStars = config.starCount.coerceIn(0, maxStars),
-            renderedStars = statsRenderedStars,
+            renderedStars = statsRenderedStars + galaxyLayer.pointCount + galaxyLayer.gpuCount,
             configuredFlybySystems = configuredFlybySystemCount(),
             renderedFlybySystems = statsRenderedFlybySystems,
             qualityScale = runtimeQualityScale,
-            visibleStars = statsVisibleStars,
+            visibleStars = statsVisibleStars + galaxyLayer.pointCount,
             gpuStars = gpuStars?.count ?: 0,
             visiblePlanets = statsVisiblePlanets,
             visibleFlybySystems = statsVisibleFlybySystems,
@@ -1019,8 +1023,8 @@ internal class GlStarfieldRenderer(
         GLES20.glUniform1f(backdropTimeHandle, phase)
         GLES20.glUniform1f(backdropBrightnessHandle, config.backgroundBrightness)
         GLES20.glUniform1f(backdropAspectHandle, aspect)
-        GLES20.glUniform1f(backdropGalaxyHandle, config.galacticPlaneStrength.coerceIn(0f, 1f))
-        GLES20.glUniform1f(backdropDensityHandle, (config.starCount.toFloat() / maxStars.toFloat()).coerceIn(0.10f, 1.0f))
+        GLES20.glUniform1f(backdropGalaxyHandle, config.galacticPlaneStrength * (1f - regions.armStrength))
+        GLES20.glUniform1f(backdropDensityHandle, (config.starCount.toFloat() / maxStars.toFloat()) * regions.density)
         GLES20.glUniform1f(backdropPaletteHandle, config.palette.toFloat())
         GLES20.glUniform1f(
             backdropRealismHandle,
@@ -2276,7 +2280,7 @@ internal class GlStarfieldRenderer(
                 starZ[i] <= trailDepthLimit &&
                 (starZ[i] >= 0.045f || starScreenExitActive[i])
             ) {
-                val trailBackTime = 0.070f
+                val trailBackTime = 0.070f * (1f - smooth01((starZ[i] / trailDepthLimit).coerceIn(0f, 1f)))
                 val previousZ = starZ[i] + config.flightSpeed * starSpeed[i] * trailBackTime
                 val trailLateralScale = when (config.astronomyStyle) {
                     AstronomyStyle.CINEMATIC -> 1f
@@ -2305,7 +2309,8 @@ internal class GlStarfieldRenderer(
                     AstronomyStyle.BALANCED -> 0.48f
                     AstronomyStyle.STRICT -> 0.24f
                 }
-                val trailAlpha = (0.06f + closeness * 0.22f) * spawnFade * trailStyleScale
+                val trailAlpha = (0.06f + closeness * 0.22f) * spawnFade * trailStyleScale *
+                    (1f - smooth01((starZ[i] / trailDepthLimit).coerceIn(0f, 1f)))
                 val lensedPrev = applyBlackHoleLensing(previousRawX, previousRawY, trailAlpha)
                 val previousX = lensedPrev[0]
                 val previousY = lensedPrev[1]
@@ -2570,7 +2575,7 @@ internal class GlStarfieldRenderer(
             val farFade = smooth01(((1.55f - dustZ[i]) / 0.70f).coerceIn(0f, 1f))
             val close = ((0.72f - dustZ[i]) / 0.68f).coerceIn(0f, 1f)
             val speedVisibility = (0.45f + config.flightSpeed * 1.25f).coerceIn(0.45f, 1.25f)
-            val alpha = dustAlpha[i] * (0.55f + close * 1.20f) * spawnFade * farFade * speedVisibility *
+            val alpha = dustAlpha[i] * (0.09f + 0.42f * regions.gas) * (0.55f + close * 1.20f) * spawnFade * farFade * speedVisibility *
                 visualVignette(projectedX, projectedY)
             if (alpha <= 0.002f) continue
 
@@ -2916,7 +2921,8 @@ internal class GlStarfieldRenderer(
             AstronomyStyle.STRICT -> 0.025f
         }
         val nebulaMotionSpeed = config.flightSpeed * (0.36f + motion * 1.18f) * realismMotionScale
-        val paletteIntensity = config.nebulaPaletteIntensity.coerceIn(0.35f, 1.35f)
+        val paletteIntensity = config.nebulaPaletteIntensity.coerceIn(0.35f, 1.35f) * 0.81f
+        val gasLight = 0.14f + 0.86f * regions.gas
 
         for (i in 0 until MAX_NEBULAS) {
             nebulaQualityFade[i] = NebulaFlight.adjustPopulation(nebulaQualityFade[i], i < count, dt)
@@ -2951,7 +2957,7 @@ internal class GlStarfieldRenderer(
             val closeBoost = distanceProgress.pow(0.74f) * nearFade
             val approachDiffuse = (1f - nearFade)
             val softSize = (nebulaSize[i] / (displayZ * 0.84f)).coerceIn(0.08f, 1.72f) * (0.94f + approachDiffuse * 0.10f)
-            val alphaBase = (0.063f * config.backgroundBrightness * config.nebulaBrightness * (0.70f + closeBoost * 1.22f) / displayZ.pow(0.08f) * fullFade).coerceIn(0f, 0.46f)
+            val alphaBase = (0.063f * gasLight * config.backgroundBrightness * config.nebulaBrightness * (0.70f + closeBoost * 1.22f) / displayZ.pow(0.08f) * fullFade).coerceIn(0f, 0.46f)
             if (alphaBase <= 0.0015f) continue
 
             val w = softSize * if (clouds == null) 1f else 1.38f * nebulaSpread[i]
@@ -3011,6 +3017,9 @@ internal class GlStarfieldRenderer(
             if (cloud.alpha <= 0.0015f) continue
             val slot = MAX_NEBULAS
             selectNebulaColor(slot, cloud.color)
+            if (config.palette == StarfieldPrefs.PALETTE_NATURAL && cloud.color == 1) {
+                setNebulaColor(slot, 1.0f, 0.32f, 0.54f)
+            }
             putNebulaQuad(
                 nebulaBuffer, cloud.cx, cloud.cy, cloud.w, cloud.h,
                 intensifiedColor(nebulaR[slot], paletteIntensity),
@@ -3643,10 +3652,11 @@ internal class GlStarfieldRenderer(
 
     private fun resetClusters() {
         for (i in 0 until MAX_CLUSTERS) {
-            val angle = randomRange(-0.60f, 0.65f)
-            val radius = randomRange(0.18f, 0.78f)
+            // Distribute associations around the whole sky, with irregular spacing.
+            val angle = i * 2.399963f + randomRange(-0.36f, 0.36f)
+            val radius = randomRange(0.21f, 0.90f)
             clusterCenterX[i] = cos(angle) * radius + centeredNoise() * 0.10f
-            clusterCenterY[i] = sin(angle * 1.35f) * radius * 0.55f + centeredNoise() * 0.10f
+            clusterCenterY[i] = sin(angle) * radius + centeredNoise() * 0.10f
             clusterWidth[i] = randomRange(0.12f, 0.34f)
         }
     }
@@ -3685,13 +3695,14 @@ internal class GlStarfieldRenderer(
     private fun resetFlybySystem(i: Int, randomDepth: Boolean) {
         flybyGeneration[i] = if (flybyGeneration[i] == Int.MAX_VALUE) 1 else flybyGeneration[i] + 1
         val z = if (randomDepth) randomRange(0.46f, 3.75f) else randomRange(2.20f, 4.35f)
-        val bandAngle = if (config.galacticPlaneStrength > 0.01f) regions.bandAngle else -0.24f
+        val bandAngle = if (config.galacticPlaneStrength > 0.01f && regions.armStrength > 0f) regions.bandAngle else -0.24f
         val closeRoute = random.nextFloat() < 0.78f
         val routeWidth = if (closeRoute) randomRange(0.10f, 0.42f) else randomRange(0.42f, 0.92f)
         val along = centeredNoise() * routeWidth * (0.96f + config.galacticPlaneStrength * 0.36f)
         val offset = centeredNoise() * routeWidth * (0.42f - config.galacticPlaneStrength * 0.12f).coerceIn(0.20f, 0.42f)
-        var screenX = along * cos(bandAngle) - offset * sin(bandAngle)
-        var screenY = along * sin(bandAngle) + offset * cos(bandAngle)
+        val planeAligned = config.galacticPlaneStrength > 0.01f && regions.armStrength > 0f
+        var screenX = (along * cos(bandAngle) - offset * sin(bandAngle)) * if (planeAligned) min(1f, 1f / aspect) else 1f
+        var screenY = (along * sin(bandAngle) + offset * cos(bandAngle)) * if (planeAligned) min(1f, aspect) else 1f
         if (!closeRoute && random.nextFloat() < 0.35f) {
             screenX = randomRange(-1.05f, 1.05f)
             screenY = randomRange(-1.00f, 1.00f)
@@ -3836,14 +3847,15 @@ internal class GlStarfieldRenderer(
         starEclipsingBinary[i] = false
 
         val closeRoute = abs(screenX) < 0.30f && abs(screenY) < 0.30f
+        val localChance = 0.10f + 0.90f * regions.activity
         // Keep the preview slot and stars with close encounters or individual effects on the CPU.
         gpuStars?.reset(i, i != 0 && !closeRoute && !starPlanetaryNebula[i], z, starSpeed[i])
         if (starType[i] == TYPE_NEUTRON) {
-            starIsBinary[i] = closeRoute && random.nextFloat() < (config.binaryChance * 0.55f).coerceIn(0f, 0.24f)
+            starIsBinary[i] = closeRoute && random.nextFloat() < (config.binaryChance * 0.55f).coerceIn(0f, 0.24f) * localChance
             starIsSystem[i] = false
         } else {
-            starIsBinary[i] = closeRoute && random.nextFloat() < (config.binaryChance * 1.75f).coerceIn(0f, 0.72f)
-            starIsSystem[i] = !starIsBinary[i] && closeRoute && random.nextFloat() < (config.systemChance * 1.75f).coerceIn(0f, 0.65f)
+            starIsBinary[i] = closeRoute && random.nextFloat() < (config.binaryChance * 1.75f).coerceIn(0f, 0.72f) * localChance
+            starIsSystem[i] = !starIsBinary[i] && closeRoute && random.nextFloat() < (config.systemChance * 1.75f).coerceIn(0f, 0.65f) * localChance
         }
         planetCount[i] = if (starIsSystem[i]) 2 + random.nextInt(3) else 0
         if (starIsSystem[i]) resetPlanetsForStar(i)
@@ -4452,7 +4464,8 @@ internal class GlStarfieldRenderer(
 
     private fun randomStarSpawnScreenPosition() {
         val clusterAmount = config.clusterAmount.coerceIn(0f, 1f)
-        val useCluster = clusterAmount > 0.01f && random.nextFloat() < (0.10f + clusterAmount * 0.56f)
+        val useCluster = clusterAmount > 0.01f &&
+            random.nextFloat() < (0.10f + clusterAmount * 0.56f) * (0.08f + 0.92f * regions.gas)
         if (useCluster) {
             val idx = random.nextInt(MAX_CLUSTERS)
             val width = clusterWidth[idx] * (1.18f - clusterAmount * 0.42f)
@@ -4463,15 +4476,15 @@ internal class GlStarfieldRenderer(
             }
         }
 
-        val band = (config.galacticPlaneStrength * (1f + 0.85f * regions.armStrength)).coerceIn(0f, 1f)
-        val useBand = band > 0.01f && random.nextFloat() < (0.12f + band * 0.58f)
+        val band = (config.galacticPlaneStrength * (0.12f + 1.73f * regions.gas)).coerceIn(0f, 1f)
+        val useBand = band > 0.01f && random.nextFloat() < band * 0.75f
         if (useBand) {
             val angle = regions.bandAngle
             val along = randomRange(-1.42f, 1.42f)
             val bandWidth = 0.10f + (1f - band) * 0.34f
             val offset = centeredNoise() * bandWidth + randomRange(-0.045f, 0.045f)
-            val x = along * cos(angle) - offset * sin(angle)
-            val y = along * sin(angle) + offset * cos(angle)
+            val x = (along * cos(angle) - offset * sin(angle)) * min(1f, 1f / aspect)
+            val y = (along * sin(angle) + offset * cos(angle)) * min(1f, aspect)
             if (x > -1.10f && x < 1.10f && y > -1.10f && y < 1.10f) {
                 return setSpawn(x, y)
             }
@@ -4482,9 +4495,9 @@ internal class GlStarfieldRenderer(
     private fun apparentLuminosityMultiplier(): Float {
         val roll = random.nextFloat()
         return when {
-            roll < 0.76f -> randomRange(0.36f, 0.78f)   // most stars are tiny/dim
-            roll < 0.94f -> randomRange(0.78f, 1.12f)   // normal visible stars
-            roll < 0.992f -> randomRange(1.12f, 1.62f)  // uncommon bright stars
+            roll < 0.84f -> randomRange(0.26f, 0.72f)   // most stars are tiny/dim
+            roll < 0.97f -> randomRange(0.72f, 1.12f)   // normal visible stars
+            roll < 0.996f -> randomRange(1.12f, 1.62f)  // uncommon bright stars
             else -> randomRange(1.72f, 2.55f)           // rare standout stars/giants
         }
     }

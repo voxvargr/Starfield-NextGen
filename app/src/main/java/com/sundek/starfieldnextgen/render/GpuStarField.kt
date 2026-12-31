@@ -185,14 +185,15 @@ internal class GpuStarField(private val capacity: Int) {
                 stars[slot] = p;
                 float z = max(p.posFade.z, 0.0);
                 vec3 head = projectStar(p.posFade.xyz);
-                vec3 tail = projectStar(p.posFade.xyz - velocity * motion.w);
+                float proximity = 1.0 - smoothstep(0.0, light.w, z);
+                vec3 tail = projectStar(p.posFade.xyz - velocity * motion.w * proximity);
                 float fade = min(cmd.z * smoothstep(0.0, 1.0, p.posFade.w),
                     pow(clamp((1.88-z)/0.54, 0.0, 1.0), 1.35)) * smoothstep(0.0, 0.04, z);
                 float exposure = mix(light.x, light.y, pow(clamp((1.28-z)/1.23, 0.0, 1.0), 1.18));
                 float alpha = exposure * p.colorLight.w * fade * head.z;
                 float size = p.velocitySize.w * (1.55 + 3.65 * inversesqrt(z + 0.18)) * view.z;
                 float trail = (0.06 + 0.22 * clamp((0.62-z)/0.58, 0.0, 1.0)) * light.z * fade;
-                trail *= 1.0 - smoothstep(light.w * 0.85, light.w, z);
+                trail *= proximity;
                 vertices[id].center = vec4(head.xy, clamp(size, 0.58, 44.0), min(alpha, 1.0));
                 vertices[id].tint = vec4(min(vec3(1.0), p.colorLight.rgb * temperature), trail * 0.55 * head.z);
                 vertices[id].trail = vec4(tail.xy, trail * tail.z, 0.0);

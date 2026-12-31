@@ -463,7 +463,7 @@ internal const val BACKDROP_FRAGMENT_SHADER = """
         vec2 f = fract(p) - vec2(0.5);
         float rnd = hash(cell);
         float star = 1.0 - smoothstep(0.0, radius, length(f));
-        float gate = step(threshold, rnd);
+        float gate = smoothstep(threshold, threshold + 0.002, rnd);
         float atmosphericTwinkle = 0.90 + 0.10 * sin(u_Phase * (2.0 + floor(rnd * 7.0)) + rnd * 6.2831);
         float twinkle = mix(atmosphericTwinkle, 1.0, clamp(u_Realism * 1.25, 0.0, 1.0));
         return star * gate * twinkle * (0.35 + hash(cell + 19.7) * 0.65);
@@ -491,12 +491,12 @@ internal const val BACKDROP_FRAGMENT_SHADER = """
         else if (u_Palette > 2.5) bandColor = deep;
 
         // The far field is the visual anchor for the approaching stars and galaxies.
-        float tiny = cellStar(uv, 72.0, 0.972 - u_Density * 0.020, 0.045);
-        float fine = cellStar(uv + vec2(7.1, 3.6), 128.0, 0.984 - u_Density * 0.014, 0.038);
-        float dust = cellStar(uv + vec2(2.7, 9.4), 38.0, 0.955 - u_Galaxy * 0.026, 0.050);
+        float tiny = cellStar(uv, 72.0, 1.0 - u_Density * 0.054, 0.045);
+        float fine = cellStar(uv + vec2(7.1, 3.6), 128.0, 1.0 - u_Density * 0.032, 0.038);
+        float dust = cellStar(uv + vec2(2.7, 9.4), 38.0, 1.0 - u_Density * 0.072, 0.050);
 
         float field = tiny * 0.20 + fine * 0.13 + dust * (0.05 + band * 0.13);
-        float nebularGlow = (band * 0.030 + coreBand * 0.036 + cluster * 0.020) * (0.55 + u_Galaxy * 0.65);
+        float nebularGlow = (band * 0.030 + coreBand * 0.036 + cluster * 0.020) * u_Galaxy * 0.66;
         vec3 color = bandColor * nebularGlow + vec3(0.70, 0.78, 1.0) * field;
         float alpha = clamp(nebularGlow + field, 0.0, 0.34);
         gl_FragColor = vec4(color * u_Brightness, alpha);

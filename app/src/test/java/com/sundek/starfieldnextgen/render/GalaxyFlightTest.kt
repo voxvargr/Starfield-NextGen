@@ -34,7 +34,7 @@ class GalaxyFlightTest {
             var passes = 0
             var entered = false
             var previous = 0f
-            for (frame in 0..3600) {
+            for (frame in 0..(600 * 30)) {
                 val arm = checkNotNull(g.crossing)
                 if (seed % 2L == 0L) g.prepare(1080, 2342) else g.prepare(2342, 1080)
                 val center = max(abs(g.clipX(0f, 0f)), abs(g.clipY(0f, 0f))) / g.projectedW(0f)
@@ -70,7 +70,7 @@ class GalaxyFlightTest {
         assertEquals(0f, arm.density, 0f)
         var inside = false
         var exited = false
-        for (frame in 0..3600) {
+        for (frame in 0..(300 * 60)) {
             if (g.seed != seed) break
             if (frame % 2 == 0) g.prepare(1080, 2342) else g.prepare(2342, 1080)
             assertEquals(0f, g.clipX(arm.u, arm.v), 0.000001f)
@@ -90,11 +90,11 @@ class GalaxyFlightTest {
         assertTrue(inside && exited && g.seed != seed)
     }
 
-    @Test fun shallowEntryStaysInTheArmLongerButEndsAtTheRadialEdge() {
+    @Test fun crossingsTripleThe253PathAtTheSameTravelSpeed() {
         fun timeInside(inclination: Float): Float {
             val arm = ArmCrossing(0.4f, 0f, inclination, kotlin.math.sqrt(1f - inclination * inclination), 0.1044f)
             var frames = 0
-            for (frame in 0..2400) {
+            for (frame in 0..(300 * 60)) {
                 val remaining = 0.54f - 0.028f * frame / 60f
                 arm.advanceTo(arm.depthAt(remaining))
                 if (arm.density > 0.5f) frames++
@@ -104,7 +104,29 @@ class GalaxyFlightTest {
         }
         val faceOn = timeInside(0.9f)
         val shallow = timeInside(0.2f)
-        assertTrue(faceOn > 4f && shallow > faceOn * 2 && shallow < 20f)
+        // At a steep angle the half-density height is (0.08 + 0.45) / 2.
+        // At a shallow angle the ray reaches the rim much sooner.
+        val oldFaceOn = 2f * 0.265f / 0.9f * 0.1044f / (0.028f * 0.4f)
+        // At 0.2 inclination the vertical and radial tapers overlap.
+        // The v2.5.3 half-density edge solves vertical(d) * radial(d) = 0.5.
+        val oldShallow = 2f * 0.82234216f * 0.1044f / (0.028f * 0.4f)
+        assertEquals(3f, faceOn / (4f * oldFaceOn), 0.002f)
+        assertEquals(3f, shallow / (4f * oldShallow), 0.002f)
+    }
+
+    @Test fun localMotionKeepsItsSpeedAcrossTheExtendedInterior() {
+        val arm = ArmCrossing(0.25f, 0f, 0.8f, 0.6f, 0.1044f)
+        arm.advanceTo(arm.intersection)
+        // Step through two full disk radii beyond the original plane.
+        for (i in 1..200) {
+            val before = arm.distance
+            arm.advanceTo(arm.intersection - i * 0.01f * 0.1044f)
+            assertEquals(0.01f, before - arm.distance, 0.00001f)
+            assertTrue(arm.light > 0.5f)
+            assertEquals(0f, arm.diskLight, 0f)
+        }
+        arm.advanceTo(arm.depthAt(arm.end))
+        assertEquals(0f, arm.light, 0f)
     }
 
     @Test fun sidePassesStayOutsideTheCenterAtLaunchAndAfterRecycling() {
@@ -154,7 +176,7 @@ class GalaxyFlightTest {
         g.advance(2f, 0.12f)
         assertEquals(1.12f * first, g.rotation, 0.000001f)
         val seed = g.seed
-        repeat(1800) { if (g.seed == seed) g.advance(0.05f) }
+        repeat(6000) { if (g.seed == seed) g.advance(0.05f) }
         assertTrue(g.seed != seed)
         assertTrue(abs(g.rotation) < 0.001f)
     }
@@ -175,7 +197,7 @@ class GalaxyFlightTest {
     @Test fun cameraMotionIsIndependentOfFrameRateAcrossMultiplePasses() {
         fun simulate(fps: Int): GalaxyFlight {
             val g = GalaxyFlight(0, Random(34))
-            repeat(210 * fps) { g.advance(1f / fps) }
+            repeat(360 * fps) { g.advance(1f / fps) }
             return g
         }
         val reference = simulate(30)
@@ -222,7 +244,7 @@ class GalaxyFlightTest {
             repeat(6) { index ->
                 val g = GalaxyFlight(index, Random(17L + index))
                 var passes = 0
-                repeat(30 * 360) {
+                repeat(30 * 1000) {
                     val seed = g.seed
                     val visible = g.prepare(width, height)
                     if (g.crossing == null) assertTrue(g.clipW(-1f) > 0f && g.clipW(1f) > 0f)

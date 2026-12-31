@@ -8,11 +8,17 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
-/** Local star and gas positions in disk radii, relative to the ray's intersection. */
+/** Resolve each approaching gas knot into stars around the same 3D center.
+ * Distances are in disk radii. No objects follow the camera. */
 internal class ArmField {
     companion object {
         const val STARS = 4096
-        const val CLOUDS = 9
+        private const val GROUP_SIZE = 3
+        private const val SPACING = 0.86f
+        // At most 2 disk radii on each side, plus the far fade. Only
+        // clouds in front of the viewer use any draw calls or vertex space.
+        const val CLOUDS = 60 * GROUP_SIZE
+        private const val POOLS = 5
     }
 
     class Cloud {
@@ -51,65 +57,87 @@ internal class ArmField {
         encounter = arm
         val random = Random(seed.toRawBits().toLong() xor 0x5a71)
         for (i in stars.indices step 4) {
-            stars[i] = (random.nextFloat() - 0.5f) * 1.26f
-            stars[i + 1] = (random.nextFloat() - 0.5f) * 1.26f
-            stars[i + 2] = random.nextFloat() * 3.8f - 1.1f
+            val angle = random.nextFloat() * 6.283185f
+            val spread = 0.055f + random.nextFloat() * 0.52f
+            stars[i] = cos(angle) * spread
+            stars[i + 1] = sin(angle) * spread
+            stars[i + 2] = random.nextFloat() * 0.30f - 0.15f
             stars[i + 3] = random.nextFloat()
         }
+        val c = cos(arm.axis)
+        val s = sin(arm.axis)
         for ((i, cloud) in clouds.withIndex()) {
+            val group = i / GROUP_SIZE
+            val member = i % GROUP_SIZE
             val angle = seed * 6.28f + i * 2.4f + random.nextFloat()
-            val offset = 0.08f + random.nextFloat() * 0.17f
-            cloud.x = cos(angle) * offset
-            cloud.y = sin(angle) * offset
-            cloud.z = -0.85f + i * 0.39f + random.nextFloat() * 0.10f
-            cloud.radius = 0.34f + random.nextFloat() * 0.20f
+            val offset = 0.06f + random.nextFloat() * 0.20f
+            val along = cos(angle) * offset
+            val across = sin(angle) * offset * when (arm.kind) {
+                GalaxyKind.BARRED -> 0.30f
+                GalaxyKind.SPIRAL -> 0.65f
+                else -> 1f
+            }
+            cloud.x = c * along - s * across
+            cloud.y = s * along + c * across
+            cloud.z = (group - 1) * SPACING + member * 0.15f + random.nextFloat() * 0.09f
+            cloud.radius = 0.23f + random.nextFloat() * 0.28f
             cloud.u = random.nextFloat()
             cloud.v = random.nextFloat()
-            cloud.color = if (i % 3 == 0) random.nextInt(5) else (seed * 5).toInt()
+            cloud.color = if (member == 0) 1 else random.nextInt(5)
         }
     }
 
     fun project(
         arm: ArmCrossing, seed: Float, alpha: Float, config: StarfieldConfig,
-        width: Int, height: Int, size: Float, points: FloatBuffer
+        width: Int, height: Int, size: Float, points: FloatBuffer, budget: Int
     ) {
-        strength = arm.light * min(1f, alpha * 1.5f)
-        val light = alpha * arm.light
-        if (light < 0.001f) return
+        strength = arm.light
         if (encounter !== arm) seed(arm, seed)
         val scale = min(width, height) / GalaxyFlight.FOV
         val sx = scale / width
         val sy = scale / height
-        // Travel is measured against the same plane as the large-scale spiral.
-        // World positions stay fixed as each star expands past the camera.
-        val count = min(config.starCount, STARS)
-        for (i in 0 until count * 4 step 4) {
-            val z = arm.distance + stars[i + 2]
-            if (z <= 0.035f || z >= 1.65f) continue
-            val x = sx * stars[i] / z
-            val y = sy * stars[i + 1] / z
-            if (abs(x) > 1f || abs(y) > 1f) continue
-            val fade = min(1f, min((z - 0.035f) / 0.09f, (1.65f - z) / 0.85f))
-            val power = stars[i + 3]
-            val diameter = (size * (0.002f + 0.0052f * power * power) / z).coerceIn(2f, 13f)
-            points.put(x).put(y).put(diameter)
-            if (i % 16 == 0) points.put(1f).put(0.85f).put(0.68f)
-            else points.put(0.62f + power * 0.34f).put(0.80f + power * 0.12f).put(1f)
-            points.put(light * fade * (0.36f + 0.89f * power))
-            starCount++
-        }
-        if (!config.nebulasEnabled || config.nebulaCount == 0) return
-        val gasLight = light * config.nebulaBrightness * min(1f, config.nebulaCount / 7f)
-        for (cloud in clouds) {
+        val gas = if (config.nebulasEnabled) alpha * arm.kind.gas *
+            config.nebulaBrightness * min(1f, config.nebulaCount / 7f) else 0f
+        for ((index, cloud) in clouds.withIndex()) {
             val z = arm.distance + cloud.z
-            if (z <= 0.16f || z >= 1.9f) continue
-            cloud.cx = cloud.x * sx / z
-            cloud.cy = cloud.y * sy / z
-            cloud.w = cloud.radius * sx / z
-            cloud.h = cloud.radius * sy * 0.74f / z
-            val fade = min(1f, min((z - 0.16f) / 0.56f, (1.9f - z) / 0.94f))
-            cloud.alpha = 0.16f * gasLight * fade * fade * (3f - 2f * fade)
-            cloudCount++
+            val entry = index in GROUP_SIZE until 2 * GROUP_SIZE
+            val far = if (entry) 4.2f else 1.96f
+            if (z <= -0.12f || z >= far) continue
+            val association = arm.kind.concentration(-cloud.z, seed)
+            val reveal = if (entry) FlightRegions.smooth(0f, 2.9f, far - z) * arm.diskLight else 0f
+            val light = maxOf(arm.light, reveal)
+            val gasFade = FlightRegions.smooth(0.12f, 0.62f, z) *
+                (1f - FlightRegions.smooth(1.02f, far, z))
+            if (gas * gasFade * light > 0.001f) {
+                cloud.cx = cloud.x * sx / z
+                cloud.cy = cloud.y * sy / z
+                cloud.w = cloud.radius * sx / z
+                cloud.h = cloud.radius * sy * 0.74f / z
+                cloud.alpha = 0.19f * gas * gasFade * light * association
+                cloudCount++
+            }
+            // Different groups reuse each disjoint pool only after its previous
+            // stars are behind the eye. Slot assignment stays stable on resize.
+            val pool = index % (GROUP_SIZE * POOLS)
+            for (n in pool until budget step GROUP_SIZE * POOLS) {
+                val i = n * 4
+                val depth = z + stars[i + 2]
+                if (depth <= 0.04f || depth >= far) continue
+                val spread = if (arm.kind == GalaxyKind.ELLIPTICAL) 1.45f else cloud.radius
+                val x = (cloud.x + stars[i] * spread) * sx / depth
+                val y = (cloud.y + stars[i + 1] * spread) * sy / depth
+                if (abs(x) > 1f || abs(y) > 1f) continue
+                val power = stars[i + 3]
+                val fade = FlightRegions.smooth(0.04f, 0.18f, depth) *
+                    (1f - FlightRegions.smooth(1.0f, far, depth))
+                val diameter = (size * (0.003f + 0.0055f * power * power) / depth).coerceIn(2f, 13f)
+                points.put(x).put(y).put(diameter)
+                if ((n * 37 % 101) < arm.kind.warmth * 100f) points.put(1f).put(0.83f).put(0.65f)
+                else points.put(0.62f + power * 0.34f).put(0.80f + power * 0.12f).put(1f)
+                points.put(alpha * light * fade * (0.38f + power * power) * association *
+                    FlightRegions.visibility(n, budget))
+                starCount++
+            }
         }
     }
 }

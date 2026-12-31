@@ -44,6 +44,10 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
         private set
     var seed = 0f
         private set
+    var axis = 0f
+        private set
+    var kind = GalaxyKind.SPIRAL
+        private set
     var brightness = 0f
         private set
     var crossing: ArmCrossing? = null
@@ -69,10 +73,16 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
             else -> 0.51f + random.nextFloat() * 0.36f
         }
         val roll = random.nextFloat() * 6.283185f
+        axis = roll
         c = cos(roll)
         s = sin(roll)
         val slope = sqrt(1f - inclination * inclination)
         seed = random.nextFloat()
+        // Give dwarfs the naturally shorter, steep crossings without speeding
+        // up the camera or truncating any given route through a disk.
+        kind = GalaxyKind.forSeed(seed)
+        if (close && kind == GalaxyKind.DWARF && inclination < 0.55f) kind = GalaxyKind.IRREGULAR
+        if (!close && kind == GalaxyKind.DWARF) radius *= 0.78f
         // Roughly 8–10 degrees through the bright part of a cinematic pass at the core.
         // Derive both handedness and speed without disturbing the scene's random stream.
         spinRate = (if ((seed * 11f) % 1f < 0.5f) 1f else -1f) *
@@ -91,7 +101,7 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
             // Limit the core to 82% of the center-to-edge distance as the
             // distant spiral resolves into local stars and gas.
             projectionFloor = max(0.055f, radius * hypot(u, v * inclination) / 0.82f)
-            ArmCrossing(u, v, inclination, tilt, radius * FOV)
+            ArmCrossing(u, v, inclination, tilt, radius * FOV, kind, seed, axis)
         } else {
             // A passing core must already be off-axis at its farthest point,
             // including on diagonals. Keep its near rim facing outwards.
@@ -109,7 +119,10 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
         while (remaining - step <= end) {
             // A resize can put the last stars outside the new, narrower view.
             val timeLeft = (step - max(0.0, remaining - end)) / speed
-            reset(1f)
+            // Sometimes the next group lies beyond a long, empty stretch.
+            // At depths above 1 the disk and its associations are invisible.
+            val gap = if (close && (seed * 23f) % 1f < 0.28f) 0.45f + 0.50f * seed else 0f
+            reset(1f + gap)
             step = timeLeft * speed
         }
         remaining -= step
@@ -176,9 +189,12 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
             updateBounds()
             updatePosition()
         }
-        if (crossing != null) return depth > -extent * radius * FOV
+        val arm = crossing
+        if (arm != null) return arm.light > 0f || haloInFront
         return abs(x) <= depth + reachX && abs(y) <= depth + reachY
     }
+
+    val haloInFront get() = depth > -extent * radius * FOV
 
     val opacity: Float get() {
         val fade = ((1f - depth) / 0.16f).coerceIn(0f, 1f)
@@ -195,7 +211,13 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
     fun projectedW(v: Float, h: Float = 0f) = clipW(v, h) + projectionShift
 
     companion object {
-        fun spiralAngle(r: Float, seed: Float) = -ln(0.14f + r) * (3.3f + seed * 1.75f) - seed * 6.28f
+        fun spiralAngle(r: Float, seed: Float): Float {
+            val winding = 3.3f + seed * 1.75f
+            return if (GalaxyKind.forSeed(seed) == GalaxyKind.BARRED) {
+                // Straight bar to r=0.31, then the logarithmic arms in GalaxyLayer.
+                ln(0.45f / (0.14f + max(0.31f, r))) * winding
+            } else -ln(0.14f + r) * winding - seed * 6.28f
+        }
         private const val ZOOM_DEPTH = 0.025f
         private const val BRAKE_DISTANCE = 0.11f
         private const val SLOWDOWN = 0.20f

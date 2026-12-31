@@ -1,1 +1,1 @@
-2.5.2 keeps central galaxies in view as you enter their spiral arms. Side passes start farther out.
+2.6.0 triples galaxy crossings from 2.5.3 and adds varied galaxies, dust lanes and quieter space between them.

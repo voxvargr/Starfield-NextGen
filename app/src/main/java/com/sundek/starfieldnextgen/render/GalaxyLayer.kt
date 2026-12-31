@@ -22,6 +22,8 @@ internal class GalaxyLayer(private val random: Random) {
     private val armStars = ArmStarLayer()
     val points = ByteBuffer.allocateDirect((KNOT_COUNT + ArmField.STARS) * 7 * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer()
+    var gpuCount = 0
+        private set
     var pointCount = 0
         private set
     private var program = 0
@@ -29,6 +31,8 @@ internal class GalaxyLayer(private val random: Random) {
     private var local = 0
     private var params = 0
     private var noise = 0
+    private var morphology = 0
+    private val interior = GalaxyInterior()
     var visible = 0
         private set
 
@@ -54,17 +58,24 @@ internal class GalaxyLayer(private val random: Random) {
         }
     }
 
-    private fun projectKnots(g: GalaxyFlight, alpha: Float, size: Float) {
-        if (g.depth >= 0.59f) return
+    private fun projectKnots(g: GalaxyFlight, alpha: Float, size: Float, budget: Int) {
+        if (g.depth >= 0.59f || !g.haloInFront) return
         if (g.seed != knotSeed) seedKnots(g.seed)
-        for (i in knots.indices step 4) {
+        for (n in 0 until budget) {
+            // Interleave the bright and diffuse populations at low densities.
+            val i = (if (n % 4 == 0) n / 4 else INNER_COUNT + n - n / 4 - 1) * 4
             val outer = i >= INNER_COUNT * 4
             val progress = (revealDepth[i / 4] - g.depth) / (if (outer) 0.15f else 0.32f)
             if (progress <= 0f) continue
             val t = min(progress, 1f)
             val reveal = t * t * (3f - 2f * t)
             val r = knots[i]
-            val angle = knots[i + 1] + g.rotationAt(r)
+            val angle = when (g.kind) {
+                GalaxyKind.ELLIPTICAL, GalaxyKind.DWARF -> n * 2.399963f
+                GalaxyKind.IRREGULAR -> (n % 5) * 1.2566f + knots[i + 1] * 0.09f
+                GalaxyKind.BARRED -> if (r < 0.31f) (n % 2) * 3.14159f + 0.12f * sin(knots[i + 1]) else knots[i + 1]
+                else -> knots[i + 1]
+            } + g.rotationAt(r)
             val u = cos(angle) * r
             val v = sin(angle) * r
             val h = knots[i + 2]
@@ -76,12 +87,13 @@ internal class GalaxyLayer(private val random: Random) {
             if (x !in -1f..1f || y !in -1f..1f) continue
             val light = knots[i + 3]
             val diameter = (size * (0.00075f + 0.0014f * light) / w).coerceIn(1.7f, 9f)
-            val warm = outer && i % 12 == 0
+            val warm = g.kind == GalaxyKind.ELLIPTICAL || (outer && i % 12 == 0)
             points.put(x).put(y).put(diameter)
             if (warm) points.put(1f).put(0.84f).put(0.67f)
             else points.put(0.64f + 0.3f * light).put(0.78f).put(1f)
             val nearFade = min(1f, (depth - 0.018f) / 0.020f)
-            points.put(alpha * reveal * nearFade * light * if (outer) 0.88f else 0.68f)
+            points.put(alpha * reveal * nearFade * light * FlightRegions.visibility(n, budget) *
+                if (outer) 0.88f else 0.68f)
             pointCount++
         }
     }
@@ -92,40 +104,56 @@ internal class GalaxyLayer(private val random: Random) {
         local = GLES20.glGetAttribLocation(program, "a_Local")
         params = GLES20.glGetAttribLocation(program, "a_Params")
         noise = GLES20.glGetUniformLocation(program, "u_Noise")
+        morphology = GLES20.glGetAttribLocation(program, "a_Kind")
+        interior.init()
         armStars.init()
     }
 
-    fun draw(dt: Float, config: StarfieldConfig, width: Int, height: Int, texture: Int, halfResolution: Boolean) {
-        visible = 0
-        pointCount = 0
-        armField.clear()
-        points.clear()
-        if (program == 0 || config.deepSkyAmount <= 0f || config.backgroundBrightness <= 0f) return
-        buffer.clear()
+    fun advance(dt: Float, config: StarfieldConfig, regions: FlightRegions, capacity: Int) {
+        if (config.deepSkyAmount <= 0f || config.backgroundBrightness <= 0f) {
+            regions.sample(null, capacity)
+            return
+        }
         val style = when (config.astronomyStyle) {
             AstronomyStyle.CINEMATIC -> 1f
             AstronomyStyle.BALANCED -> 0.45f
             AstronomyStyle.STRICT -> 0.12f
         }
         val travel = dt * style * (config.flightSpeed / 0.32f)
+        for (i in galaxies.indices) {
+            if (i >= config.deepSkyAmount * galaxies.size) break
+            galaxies[i].advance(travel, spinScale = style)
+        }
+        regions.sample(galaxies[0], capacity)
+    }
+
+    fun draw(config: StarfieldConfig, width: Int, height: Int, texture: Int,
+             halfResolution: Boolean, regions: FlightRegions) {
+        visible = 0
+        pointCount = 0
+        gpuCount = 0
+        armField.clear()
+        points.clear()
+        if (program == 0 || config.deepSkyAmount <= 0f || config.backgroundBrightness <= 0f) return
+        buffer.clear()
         val size = min(width, height).toFloat()
         for (i in galaxies.indices) {
             val weight = (config.deepSkyAmount * galaxies.size - i).coerceIn(0f, 1f)
             if (weight <= 0f) break
             val g = galaxies[i]
-            // Style already changes flight time. It also limits total rotation per pass.
-            g.advance(travel, spinScale = style)
             if (!g.prepare(width, height)) continue
-            val alpha = weight * g.opacity * config.backgroundBrightness * (0.54f + 0.34f * config.deepSkyAmount)
+            val group = if (i == 0) 1f else regions.groupVisibility
+            val alpha = group * weight * g.opacity * config.backgroundBrightness * (0.54f + 0.34f * config.deepSkyAmount)
             if (alpha <= 0f) continue
             val arm = g.crossing
             if (i == 0) {
                 val pointSize = if (halfResolution) size * 0.5f else size
-                projectKnots(g, alpha, pointSize)
+                projectKnots(g, alpha, pointSize, regions.associations)
                 if (arm != null) {
-                    armField.project(arm, g.seed, alpha, config, width, height, pointSize, points)
+                    armField.project(arm, g.seed, alpha, config, width, height, pointSize, points, regions.localStars)
                     pointCount += armField.starCount
-                    armStars.draw(arm.distance, g.seed, arm.light * alpha, config.starCount, width, height, pointSize)
+                    gpuCount = armStars.draw(arm.distance, g.seed, arm.light * alpha, regions.fieldStars,
+                        width, height, pointSize, g.axis, config.galacticPlaneStrength, g.kind)
                 }
             }
             val diskAlpha = alpha * (arm?.diskLight ?: 1f)
@@ -134,7 +162,7 @@ internal class GalaxyLayer(private val random: Random) {
                 val u = if (corner and 1 == 0) -1f else 1f
                 val v = if (corner and 2 == 0) -1f else 1f
                 buffer.put(g.clipX(u, v)).put(g.clipY(u, v)).put(g.projectedW(v))
-                buffer.put(u).put(v).put(g.seed).put(g.inclination).put(diskAlpha).put(g.rotation)
+                buffer.put(u).put(v).put(g.seed).put(g.inclination).put(diskAlpha).put(g.rotation).put(g.kind.ordinal.toFloat())
             }
             visible++
         }
@@ -149,11 +177,18 @@ internal class GalaxyLayer(private val random: Random) {
         bind(position, 0, 3)
         bind(local, 3, 2)
         bind(params, 5, 4)
+        bind(morphology, 9, 1)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, visible * 6)
         GLES20.glDisableVertexAttribArray(position)
         GLES20.glDisableVertexAttribArray(local)
         GLES20.glDisableVertexAttribArray(params)
+        GLES20.glDisableVertexAttribArray(morphology)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+    }
+
+    fun drawInterior(config: StarfieldConfig, width: Int, height: Int, texture: Int) {
+        if (config.deepSkyAmount <= 0f || config.backgroundBrightness <= 0f) return
+        interior.draw(galaxies[0], config, width, height, texture)
     }
 
     private fun bind(handle: Int, offset: Int, count: Int) {
@@ -164,12 +199,13 @@ internal class GalaxyLayer(private val random: Random) {
 
     fun release() {
         armStars.release()
+        interior.release()
         if (program != 0) GLES20.glDeleteProgram(program)
         program = 0
     }
 
-    private companion object {
-        const val VERTEX_FLOATS = 9
+    companion object {
+        private const val VERTEX_FLOATS = 10
         const val INNER_COUNT = 480
         const val KNOT_COUNT = INNER_COUNT + 1440
         val CORNERS = intArrayOf(0, 1, 3, 0, 3, 2)
@@ -177,16 +213,20 @@ internal class GalaxyLayer(private val random: Random) {
             attribute vec3 a_Position;
             attribute vec2 a_Local;
             attribute vec4 a_Params;
+            attribute float a_Kind;
+            varying float v_Kind;
             varying vec2 v_Local;
             varying vec4 v_Params;
             void main() {
                 gl_Position = vec4(a_Position.xy, 0.006, a_Position.z);
                 v_Local = a_Local;
                 v_Params = a_Params;
+                v_Kind = a_Kind;
             }
         """
         const val FRAGMENT = """
             precision mediump float;
+            varying float v_Kind;
             varying vec2 v_Local;
             varying vec4 v_Params;
             uniform sampler2D u_Noise;
@@ -203,6 +243,9 @@ internal class GalaxyLayer(private val random: Random) {
                 vec3 clouds = texture2D(u_Noise, p * 0.52 + vec2(seed, seed * 3.1)).rgb;
                 float theta = atan(p.y, p.x + 0.0001);
                 float twist = log(0.14 + r) * (3.3 + seed * 1.75);
+                float bar = step(0.5, v_Kind) * (1.0 - step(1.5, v_Kind));
+                // The arms of a barred spiral start at opposite ends of the bar.
+                twist -= bar * (log(0.45) * (3.3 + seed * 1.75) + seed * 6.28);
                 float phase = theta + twist + seed * 6.28 + (clouds.r - 0.5) * 1.7;
                 float arm = pow(0.5 + 0.5 * cos(phase * 2.0), 3.0);
                 float filaments = texture2D(u_Noise, p * 1.26 + vec2(2.7 * seed, seed)).b;
@@ -218,6 +261,31 @@ internal class GalaxyLayer(private val random: Random) {
                 vec3 light = vec3(1.0,0.82,0.60) * (bulge + 0.23 * disk);
                 light += blue * disk * (0.26 + arm * (0.65 + 1.7 * knots)) * (0.28 + lanes)
                     * (0.64 + 0.78 * wisps);
+                if (bar > 0.5) {
+                    float ridge = exp(-length(p * vec2(3.7, 19.0)));
+                    light = mix(vec3(1.0,0.75,0.49) * (bulge + 0.86 * ridge + 0.10 * disk),
+                                light, smoothstep(0.20,0.34,r));
+                } else if (v_Kind > 1.5 && v_Kind < 2.5) {
+                    light = vec3(1.0,0.83,0.60) * (bulge + 0.66 * disk) * (0.96 + 0.08 * wisps);
+                    dust = 0.0;
+                    lane = 0.0;
+                } else if (v_Kind > 2.5) {
+                    float clumps = smoothstep(0.30,0.76,clouds.b * 0.48 + filaments * 0.52);
+                    float body = exp(-2.8 * length(p + 0.34 * (clouds.rg - 0.5)));
+                    light = mix(blue, vec3(1.0,0.49,0.51), knots) *
+                        body * (0.10 + clumps * 1.55) * (1.0 - smoothstep(0.43,0.96,r));
+                    if (v_Kind > 3.5) light = (0.48 * light + vec3(0.30,0.25,0.22) * disk) *
+                        (1.0 - smoothstep(0.30,0.68,r));
+                    lane = 0.0;
+                }
+                // Satellite and curved tidal bridge travel with their host.
+                if (v_Kind < 1.5 && fract(seed * 17.0) < 0.18) {
+                    vec2 q = p - vec2(0.66,0.22);
+                    float satellite = exp(-19.0 * length(q * vec2(0.88,1.31)));
+                    float stream = exp(-33.0 * abs(p.y - p.x * p.x * 0.5)) *
+                        smoothstep(0.20,0.42,p.x) * (1.0 - smoothstep(0.59,0.73,p.x));
+                    light += vec3(1.0,0.85,0.69) * (satellite * 0.7 + stream * 0.12 * wisps);
+                }
                 float nearFade = smoothstep(0.006, 0.045, 1.0 / gl_FragCoord.w);
                 gl_FragColor = vec4(light * (1.0 - 0.84 * lane) * (1.0 - 0.50 * dust * smoothstep(0.04, 0.20, r)), v_Params.z * nearFade);
             }

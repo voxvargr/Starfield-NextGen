@@ -122,7 +122,8 @@ class RendererEglTest {
             renderer.draw(1f / 30f)
             val distant = flight.galaxies.pointCount
             repeat(210) { renderer.draw(1f / 30f) }
-            assertTrue(distant > 0 && flight.galaxies.pointCount > 2 * distant)
+            assertTrue(flight.galaxies.pointCount > 2 * distant)
+            assertTrue(flight.galaxies.pointCount <= flight.regions.associations + flight.regions.localStars)
             StarfieldPrefs.prefs(context).edit().putInt(StarfieldPrefs.KEY_DEEP_SKY_AMOUNT, 0).apply()
             renderer.reloadSettings()
             renderer.draw(1f / 30f)
@@ -176,21 +177,40 @@ class RendererEglTest {
                 renderer.draw(0.05f)
                 assertEquals(0, field.starCount)
                 assertEquals(0, field.cloudCount)
-                repeat(620) { renderer.draw(0.05f) }
-                assertTrue(field.starCount > 300 && field.cloudCount >= 2)
-                assertTrue(flight.regions.starTarget(5400) > 3200)
+                val config = StarfieldPrefs.read(context)
+                fun jump(seconds: Float) {
+                    flight.galaxies.advance(seconds, config, flight.regions, config.starCount)
+                    renderer.draw(0.05f)
+                }
+                jump(31f)
+                assertTrue(field.starCount > 20 && field.cloudCount >= 2)
+                assertEquals(1800, flight.regions.starTarget(5400))
+                assertTrue(flight.regions.density > 0.55f)
+                assertTrue(renderer.snapshotStats().renderedStars in 1801..5400)
                 assertTrue(renderer.snapshotStats().visibleNebulas >= field.cloudCount)
                 prefs.edit().putBoolean(StarfieldPrefs.KEY_NEBULAS, false).apply()
                 renderer.reloadSettings()
                 renderer.draw(0.05f)
-                assertTrue(field.starCount > 300)
+                assertTrue(field.starCount > 20)
                 assertEquals(0, field.cloudCount)
                 assertEquals(0, renderer.snapshotStats().visibleNebulas)
                 prefs.edit().putBoolean(StarfieldPrefs.KEY_NEBULAS, true).apply()
                 renderer.reloadSettings()
                 renderer.draw(0.05f)
                 assertTrue(field.cloudCount >= 2)
-                repeat(330) { renderer.draw(0.05f) }
+                // Fly well past the original exit. The nearby star field and
+                // clouds should replenish while the distant disk stays behind us.
+                val seen = mutableSetOf<ArmField.Cloud>()
+                repeat(65) {
+                    jump(0.95f)
+                    assertTrue(field.starCount > 10 && field.cloudCount >= 2)
+                    assertTrue(renderer.snapshotStats().renderedStars in 1801..5400)
+                    for (cloud in field.clouds) if (cloud.alpha > 0.005f) seen.add(cloud)
+                }
+                assertTrue("Expected several distinct cloud groups", seen.size >= 12)
+                var steps = 0
+                while (field.strength > 0f && steps++ < 240) jump(1f)
+                assertTrue(steps < 240)
                 assertEquals(0, field.starCount)
                 assertEquals(0, field.cloudCount)
                 assertEquals(0f, field.strength, 0f)
@@ -229,49 +249,76 @@ class RendererEglTest {
         }
     }
 
-    @Test fun sparseGapsAndDenseArmsAffectStarsAndFlybysWithBackgroundOff() {
+    @Test fun outsidePopulationSurvivesRecreationWithoutInvisibleArms() {
         val context = InstrumentationRegistry.getInstrumentation().context
         StarfieldPrefs.prefs(context).edit().clear()
             .putInt(StarfieldPrefs.KEY_STAR_COUNT, 1200)
-            .putInt(StarfieldPrefs.KEY_FLIGHT_SPEED, 100)
             .putInt(StarfieldPrefs.KEY_BACKGROUND_BRIGHTNESS, 0)
             .putBoolean(StarfieldPrefs.KEY_BRIGHT_EVENTS, false)
             .apply()
-        withRenderer(context) { renderer ->
-            renderer.resize(128, 256)
-            var crossedGap = false
-            var crossedArm = false
-            repeat(800) {
-                renderer.draw(0.05f)
-                val stats = renderer.snapshotStats()
-                assertEquals(0, stats.visibleGalaxies)
-                assertTrue(stats.renderedStars in 1..stats.configuredStars)
-                assertTrue(stats.renderedFlybySystems in 1..stats.configuredFlybySystems)
-                if (stats.renderedStars < 120 && stats.renderedFlybySystems < 6) crossedGap = true
-                if (crossedGap && stats.renderedStars == stats.configuredStars &&
-                    stats.renderedFlybySystems == stats.configuredFlybySystems) crossedArm = true
-            }
-            assertTrue("Expected a sparse stretch followed by a dense arm", crossedArm)
-        }
-    }
-
-    @Test fun resumeInAGapAfterReleasingGlResources() {
-        val context = InstrumentationRegistry.getInstrumentation().context
-        StarfieldPrefs.prefs(context).edit().clear()
-            .putInt(StarfieldPrefs.KEY_STAR_COUNT, 1200)
-            .putBoolean(StarfieldPrefs.KEY_BRIGHT_EVENTS, false)
-            .apply()
         val flight = GlStarfieldRenderer.Flight(42)
-        flight.regions.advance(6.6f)
         repeat(2) {
             withRenderer(context, flight) { renderer ->
                 renderer.resize(128, 256)
-                renderer.draw(1f / 30f)
-                val stats = renderer.snapshotStats()
-                assertTrue(stats.renderedStars in 1..100)
-                assertTrue(stats.visibleGalaxies > 0)
+                repeat(12) {
+                    renderer.draw(0.05f)
+                    val stats = renderer.snapshotStats()
+                    assertEquals(0, stats.visibleGalaxies)
+                    assertEquals(400, stats.renderedStars)
+                    assertTrue(stats.renderedFlybySystems in 1..stats.configuredFlybySystems)
+                    assertEquals(0, flight.galaxies.pointCount)
+                }
             }
         }
+    }
+
+    @Test fun diskAndInteriorRemainVisibleInEachGalaxyType() {
+        val context = InstrumentationRegistry.getInstrumentation().context
+        StarfieldPrefs.prefs(context).edit().clear()
+            .putInt(StarfieldPrefs.KEY_DEEP_SKY_AMOUNT, 80)
+            .putBoolean(StarfieldPrefs.KEY_BRIGHT_EVENTS, false)
+            .apply()
+        val config = StarfieldPrefs.read(context)
+        val seen = mutableSetOf<GalaxyKind>()
+        val random = Random(22)
+        repeat(300) {
+            if (seen.size == GalaxyKind.entries.size) return
+            val seed = random.nextLong()
+            val reference = GalaxyFlight(0, Random(seed))
+            if (!seen.add(reference.kind)) return@repeat
+            val flight = GlStarfieldRenderer.Flight(seed)
+            withRenderer(context, flight) { renderer ->
+                renderer.resize(256, 512)
+                fun sample(name: String) {
+                    val pixels = capture(renderer, 256, 512)
+                    if (InstrumentationRegistry.getArguments().getString("frames") != "true") return
+                    val colors = IntArray(256 * 512) { index ->
+                        val i = ((511 - index / 256) * 256 + index % 256) * 4
+                        android.graphics.Color.rgb(pixels[i].toInt() and 255,
+                            pixels[i + 1].toInt() and 255, pixels[i + 2].toInt() and 255)
+                    }
+                    val image = android.graphics.Bitmap.createBitmap(colors, 256, 512, android.graphics.Bitmap.Config.ARGB_8888)
+                    val dir = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+                    java.io.File(dir, "${reference.kind}-$name.png").outputStream().use {
+                        image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                    }
+                    image.recycle()
+                }
+                sample("outside")
+                for ((stage, depth) in listOf("approach" to 1.25f, "entry" to 0.19f, "inside" to -1.2f)) {
+                    var elapsed = 0f
+                    while (checkNotNull(reference.crossing).distance > depth && elapsed < 60f) {
+                        reference.advance(0.05f)
+                        elapsed += 0.05f
+                    }
+                    flight.galaxies.advance(elapsed - 0.20f, config, flight.regions, config.starCount)
+                    sample(stage)
+                }
+                assertTrue(flight.regions.armStrength > 0.9f)
+                assertTrue(flight.galaxies.armField.starCount > 0)
+            }
+        }
+        assertEquals(GalaxyKind.entries.toSet(), seen)
     }
 
     private fun <T> withRenderer(
