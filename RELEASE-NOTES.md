@@ -1,1 +1,1 @@
-2.4.1 steadies nebulae, keeps background stars visible through the gas and lets galaxies pass fully offscreen at a slower pace.
+2.4.2 eases galaxies offscreen and slows nebulae throughout the flight with a softer fade-in.

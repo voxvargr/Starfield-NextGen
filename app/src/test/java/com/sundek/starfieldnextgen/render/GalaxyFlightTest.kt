@@ -2,6 +2,7 @@ package com.sundek.starfieldnextgen.render
 
 import java.util.Random
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -57,7 +58,7 @@ class GalaxyFlightTest {
         g.advance(2f, 0.12f)
         assertEquals(1.12f * first, g.rotation, 0.000001f)
         val seed = g.seed
-        repeat(620) { if (g.seed == seed) g.advance(0.05f) }
+        repeat(1800) { if (g.seed == seed) g.advance(0.05f) }
         assertTrue(g.seed != seed)
         assertTrue(abs(g.rotation) < 0.001f)
     }
@@ -78,7 +79,7 @@ class GalaxyFlightTest {
     @Test fun cameraMotionIsIndependentOfFrameRateAcrossMultiplePasses() {
         fun simulate(fps: Int): GalaxyFlight {
             val g = GalaxyFlight(0, Random(34))
-            repeat(90 * fps) { g.advance(1f / fps) }
+            repeat(210 * fps) { g.advance(1f / fps) }
             return g
         }
         val reference = simulate(30)
@@ -87,6 +88,35 @@ class GalaxyFlightTest {
             assertEquals(reference.seed, g.seed, 0f)
             assertEquals(reference.depth, g.depth, 0.0002f)
             assertEquals(reference.rotation, g.rotation, 0.0001f)
+        }
+    }
+
+    @Test fun projectedDriftSlowsGentlyAndNeverStallsAfterTheCoreExits() {
+        for (fps in listOf(30, 60, 90, 120)) {
+            for ((width, height) in listOf(1080 to 2342, 2342 to 1080)) {
+                val g = GalaxyFlight(0, Random(42))
+                val seed = g.seed
+                val dt = 1f / fps
+                fun distance() = hypot(g.clipX(0f, 0f) * width, g.clipY(0f, 0f) * height) / (2f * g.depth)
+                var peak = 0f
+                var previous = 0f
+                var afterEdge = 0
+                for (frame in 0 until 90 * fps) {
+                    if (g.seed != seed || !g.prepare(width, height)) break
+                    val before = distance()
+                    g.advance(dt)
+                    val speed = (distance() - before) / dt
+                    peak = max(peak, speed)
+                    if (max(abs(g.clipX(0f, 0f)), abs(g.clipY(0f, 0f))) > g.depth) {
+                        afterEdge++
+                        assertTrue("Exit accelerated at $fps FPS", speed <= previous + peak * 0.005f)
+                        assertTrue("Glide stalled", speed > 0.78f * peak)
+                    }
+                    previous = speed
+                }
+                assertTrue(afterEdge > 2 * fps)
+                assertEquals(0.8f, previous / peak, 0.01f)
+            }
         }
     }
 

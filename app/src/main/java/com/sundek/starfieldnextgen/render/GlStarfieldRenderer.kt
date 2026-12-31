@@ -309,6 +309,7 @@ internal class GlStarfieldRenderer(
     private val nebulaDriftX = FloatArray(MAX_NEBULAS)
     private val nebulaDriftY = FloatArray(MAX_NEBULAS)
     private val nebulaSpawnFade = FloatArray(MAX_NEBULAS)
+    private val nebulaQualityFade = FloatArray(MAX_NEBULAS)
     private val nebulaUvX = FloatArray(MAX_NEBULAS)
     private val nebulaUvY = FloatArray(MAX_NEBULAS)
     private val nebulaDetail = FloatArray(MAX_NEBULAS)
@@ -2899,7 +2900,10 @@ internal class GlStarfieldRenderer(
 
     private fun drawNebulas(dt: Float) {
         statsVisibleNebulas = 0
-        if (config.backgroundBrightness == 0f || !config.nebulasEnabled || config.nebulaCount <= 0) return
+        if (config.backgroundBrightness == 0f || !config.nebulasEnabled || config.nebulaCount <= 0) {
+            nebulaQualityFade.fill(0f)
+            return
+        }
         val count = effectiveNebulaCount()
         nebulaBuffer.clear()
         var vertexCount = 0
@@ -2914,15 +2918,18 @@ internal class GlStarfieldRenderer(
         val nebulaMotionSpeed = config.flightSpeed * (0.36f + motion * 1.18f) * realismMotionScale
         val paletteIntensity = config.nebulaPaletteIntensity.coerceIn(0.35f, 1.35f)
 
-        for (i in 0 until count) {
-            val zStep = nebulaMotionSpeed * nebulaSpeed[i] * dt
+        for (i in 0 until MAX_NEBULAS) {
+            nebulaQualityFade[i] = NebulaFlight.adjustPopulation(nebulaQualityFade[i], i < count, dt)
+            if (nebulaQualityFade[i] <= 0f) continue
+            val travel = nebulaMotionSpeed * dt * NebulaFlight.travelScale(nebulaZ[i])
+            val zStep = travel * nebulaSpeed[i]
             nebulaZ[i] -= zStep
             val depthDriftScale = (nebulaZ[i] / 1.20f).coerceIn(0.18f, 1f)
-            nebulaX[i] += nebulaDriftX[i] * nebulaMotionSpeed * dt * depthDriftScale
-            nebulaY[i] += nebulaDriftY[i] * nebulaMotionSpeed * dt * depthDriftScale
+            nebulaX[i] += nebulaDriftX[i] * travel * depthDriftScale
+            nebulaY[i] += nebulaDriftY[i] * travel * depthDriftScale
             // Keep the emitting gas fixed in cloud space. Camera motion and
             // changing sight lines provide parallax without scrolling through noise.
-            nebulaSpawnFade[i] = (nebulaSpawnFade[i] + dt * (0.28f + motion * 0.20f)).coerceAtMost(1f)
+            nebulaSpawnFade[i] = NebulaFlight.advanceFade(nebulaSpawnFade[i], dt, zStep)
 
             if (nebulaZ[i] <= 0.14f) {
                 resetNebula(i, randomDepth = false)
@@ -2934,12 +2941,11 @@ internal class GlStarfieldRenderer(
             val projectedY = projectY(nebulaY[i], displayZ)
 
             val distanceProgress = ((3.10f - displayZ) / 2.92f).coerceIn(0f, 1f)
-            val farFade = smooth01(((3.18f - displayZ) / 0.96f).coerceIn(0f, 1f))
-            val spawnFade = (0.22f + smooth01(nebulaSpawnFade[i]) * 0.78f).coerceIn(0f, 1f)
+            val entry = NebulaFlight.entryLight(nebulaSpawnFade[i], displayZ)
             val nearFade = smooth01(((displayZ - 0.18f) / 0.48f).coerceIn(0f, 1f))
             val edgeMeasure = max(abs(projectedX), abs(projectedY))
             val edgeFade = (1f - smooth01(((edgeMeasure - 1.10f) / 0.62f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
-            val fullFade = spawnFade * farFade * nearFade * edgeFade
+            val fullFade = entry * nearFade * edgeFade * smooth01(nebulaQualityFade[i])
             if (fullFade <= 0.0015f) continue
 
             val closeBoost = distanceProgress.pow(0.74f) * nearFade
@@ -3206,7 +3212,11 @@ internal class GlStarfieldRenderer(
             flybyQualityFade[i] = if (flybyQualityEnabled[i]) 1f else 0f
         }
         for (i in 0 until MAX_DUST) resetDust(i, randomDepth = true)
-        for (i in 0 until MAX_NEBULAS) resetNebula(i, randomDepth = true)
+        val configuredClouds = effectiveNebulaCount()
+        for (i in 0 until MAX_NEBULAS) {
+            resetNebula(i, randomDepth = true)
+            nebulaQualityFade[i] = if (i < configuredClouds) 1f else 0f
+        }
         for (i in 0 until MAX_BLACK_HOLES) resetBlackHole(i, randomDepth = true)
         for (i in 0 until MAX_COMETS) resetComet(i, randomDepth = true)
         populationInitialized = true
