@@ -68,8 +68,9 @@ internal class GalaxyLayer(private val random: Random) {
             val u = cos(angle) * r
             val v = sin(angle) * r
             val h = knots[i + 2]
-            val w = g.clipW(v, h)
-            if (w <= 0.018f) continue
+            val depth = g.clipW(v, h)
+            if (depth <= 0.018f) continue
+            val w = g.projectedW(v, h)
             val x = g.clipX(u, v, h) / w
             val y = g.clipY(u, v, h) / w
             if (x !in -1f..1f || y !in -1f..1f) continue
@@ -79,7 +80,7 @@ internal class GalaxyLayer(private val random: Random) {
             points.put(x).put(y).put(diameter)
             if (warm) points.put(1f).put(0.84f).put(0.67f)
             else points.put(0.64f + 0.3f * light).put(0.78f).put(1f)
-            val nearFade = min(1f, (w - 0.018f) / 0.020f)
+            val nearFade = min(1f, (depth - 0.018f) / 0.020f)
             points.put(alpha * reveal * nearFade * light * if (outer) 0.88f else 0.68f)
             pointCount++
         }
@@ -132,7 +133,7 @@ internal class GalaxyLayer(private val random: Random) {
             for (corner in CORNERS) {
                 val u = if (corner and 1 == 0) -1f else 1f
                 val v = if (corner and 2 == 0) -1f else 1f
-                buffer.put(g.clipX(u, v)).put(g.clipY(u, v)).put(g.clipW(v))
+                buffer.put(g.clipX(u, v)).put(g.clipY(u, v)).put(g.projectedW(v))
                 buffer.put(u).put(v).put(g.seed).put(g.inclination).put(diskAlpha).put(g.rotation)
             }
             visible++

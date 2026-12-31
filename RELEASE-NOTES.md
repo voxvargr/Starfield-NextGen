@@ -1,1 +1,1 @@
-2.5.1 flies through spiral arms packed with stars and nebulae. Shallow crossings last longer.
+2.5.2 keeps central galaxies in view as you enter their spiral arms. Side passes start farther out.

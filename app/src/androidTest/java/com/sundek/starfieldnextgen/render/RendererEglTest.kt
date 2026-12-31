@@ -168,7 +168,8 @@ class RendererEglTest {
                 .putInt(StarfieldPrefs.KEY_FLIGHT_SPEED, 38)
                 .putInt(StarfieldPrefs.KEY_NEBULA_COUNT, 7)
                 .putInt(StarfieldPrefs.KEY_STAR_COUNT, 5400).apply()
-            val flight = GlStarfieldRenderer.Flight(Random(42).nextLong())
+            // The old first encounter for seed 14 always veered off to the right.
+            val flight = GlStarfieldRenderer.Flight(Random(14).nextLong())
             val field = flight.galaxies.armField
             withRenderer(context, flight, advanced) { renderer ->
                 renderer.resize(128, 256)

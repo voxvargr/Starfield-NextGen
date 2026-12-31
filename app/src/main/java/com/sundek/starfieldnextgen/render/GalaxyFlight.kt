@@ -14,7 +14,6 @@ import kotlin.math.sqrt
 internal class GalaxyFlight(private val index: Int, private val random: Random) {
     private val close = index == 0
     private val extent = if (close) HALO_RADIUS else 1f
-    private val brakeDistance = if (close) 0.24f else 0.11f
     private var turn = 0f
     private var width = 1
     private var height = 1
@@ -22,8 +21,9 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
     private var reachX = 0f
     private var reachY = 0f
     private var remaining = 1.0
-    private var routeOffset = 0f
     private var offset = 0f
+    private var projectionFloor = 0f
+    private var projectionShift = 0f
     private var dirX = 0f
     private var dirY = 0f
     private var x = 0f
@@ -59,23 +59,19 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
         val angle = if (speed == 0f) (index + random.nextFloat() * 0.65f) * 1.0472f
             else random.nextFloat() * 6.283185f
         val impact = random.nextFloat()
-        val through = close && impact < CROSSING_FRACTION
-        routeOffset = if (close) 0.145f + impact * 0.038f else 0.19f + 0.25f * impact
         dirX = cos(angle)
         dirY = sin(angle)
         speed = if (close) 0.025f + random.nextFloat() * 0.006f else 0.011f + random.nextFloat() * 0.007f
         radius = if (close) 0.29f else 0.038f + random.nextFloat() * 0.062f
         inclination = when {
-            through -> 0.20f + random.nextFloat() * 0.70f
+            close -> 0.20f + random.nextFloat() * 0.70f
             index % 3 == 1 -> 0.24f
             else -> 0.51f + random.nextFloat() * 0.36f
         }
         val roll = random.nextFloat() * 6.283185f
         c = cos(roll)
         s = sin(roll)
-        // Keep the near rim facing out along the path so the disk doesn't flip through edge-on.
         val slope = sqrt(1f - inclination * inclination)
-        tilt = if (dirY * c - dirX * s > 0f) -slope else slope
         seed = random.nextFloat()
         // Roughly 8–10 degrees through the bright part of a cinematic pass at the core.
         // Derive both handedness and speed without disturbing the scene's random stream.
@@ -83,17 +79,28 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
             (0.225f + 0.055f * ((seed * 17f) % 1f))
         rotation = 0f
         brightness = if (close) 1f else 0.52f + random.nextFloat() * 0.35f
-        crossing = if (through) {
+        crossing = if (close) {
             // Choose a physical point in the rotating disk before the encounter
             // starts. The camera never steers to follow the nucleus or the arm.
-            val r = 0.33f + 0.32f * impact / CROSSING_FRACTION
+            val r = 0.19f + 0.15f * impact
             val phase = spiralAngle(r, seed) + (if (dirX < 0f) 3.141593f else 0f)
             val entry = phase + spinRate * start / (1f + 1.65f * r * r)
             val u = r * cos(entry)
             val v = r * sin(entry)
             tilt = if (v > 0f) -slope else slope
+            // Limit the core to 82% of the center-to-edge distance as the
+            // distant spiral resolves into local stars and gas.
+            projectionFloor = max(0.055f, radius * hypot(u, v * inclination) / 0.82f)
             ArmCrossing(u, v, inclination, tilt, radius * FOV)
-        } else null
+        } else {
+            // A passing core must already be off-axis at its farthest point,
+            // including on diagonals. Keep its near rim facing outwards.
+            val edgeOffset = 0.44f + 0.12f * impact
+            offset = edgeOffset / max(abs(dirX), abs(dirY))
+            turn = edgeOffset * 1.08f
+            tilt = if (dirY * c - dirX * s > 0f) -slope else slope
+            null
+        }
         updateBounds()
     }
 
@@ -116,6 +123,7 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
         if (arm != null) {
             depth = arm.depthAt(z)
             arm.advanceTo(depth)
+            projectionShift = hypot(max(0f, depth), projectionFloor) - depth
             x = -rx * (arm.u * c - arm.v * inclination * s)
             y = -ry * (arm.u * s + arm.v * inclination * c)
             return
@@ -128,9 +136,9 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
 
         // Integrate a smoothstep change in projected speed from 100% to 80%.
         // Measuring from the turn makes the result independent of frame rate.
-        val t = min(1f, past / brakeDistance)
-        val braking = brakeDistance * t * t * t * (1f - 0.5f * t)
-        val glide = past - SLOWDOWN * (braking + max(0f, past - brakeDistance))
+        val t = min(1f, past / BRAKE_DISTANCE)
+        val braking = BRAKE_DISTANCE * t * t * t * (1f - 0.5f * t)
+        val glide = past - SLOWDOWN * (braking + max(0f, past - BRAKE_DISTANCE))
         val lateral = if (past == 0f) offset else depth * (offset / turn) * (1f + glide / turn)
         x = dirX * lateral
         y = dirY * lateral
@@ -148,12 +156,6 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
             end = arm.end
             return
         }
-        // A glancing route must actually miss the inclined disk. Account for
-        // the short axis of the display when projecting the center ray.
-        val u = dirX * c / rx + dirY * s / ry
-        val v = (dirY * c / ry - dirX * s / rx) / inclination
-        offset = max(routeOffset, 1.02f / hypot(u, v))
-        turn = max(0.18f, offset * max(abs(dirX), abs(dirY)) * 1.08f)
         // Project the enclosing sphere onto each clip plane (x ± w and y ± w).
         // Its radius covers every orientation of the disk and its outer stars.
         val rz = radius * FOV
@@ -188,10 +190,14 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
     fun clipY(u: Float, v: Float, h: Float = 0f) = y + ry * (u * s + (v * inclination - h * tilt) * c)
     fun clipW(v: Float, h: Float = 0f) = depth + radius * FOV * (v * tilt + h * inclination)
 
+    // Apply one common depth shift to the distant disk and its star clusters
+    // so their perspective agrees. The camera ray still passes through (u, v).
+    fun projectedW(v: Float, h: Float = 0f) = clipW(v, h) + projectionShift
+
     companion object {
         fun spiralAngle(r: Float, seed: Float) = -ln(0.14f + r) * (3.3f + seed * 1.75f) - seed * 6.28f
-        private const val CROSSING_FRACTION = 0.62f
         private const val ZOOM_DEPTH = 0.025f
+        private const val BRAKE_DISTANCE = 0.11f
         private const val SLOWDOWN = 0.20f
         private const val MARGIN = 0.008f
         private const val HALO_RADIUS = 1.40f // sqrt(1.35² + 0.34²), rounded up
