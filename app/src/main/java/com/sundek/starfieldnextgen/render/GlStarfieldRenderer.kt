@@ -305,14 +305,14 @@ internal class GlStarfieldRenderer(
     private val nebulaG = FloatArray(MAX_NEBULAS)
     private val nebulaB = FloatArray(MAX_NEBULAS)
     private val nebulaRot = FloatArray(MAX_NEBULAS)
-    private val nebulaSpin = FloatArray(MAX_NEBULAS)
+    private val nebulaFlattening = FloatArray(MAX_NEBULAS)
     private val nebulaDriftX = FloatArray(MAX_NEBULAS)
     private val nebulaDriftY = FloatArray(MAX_NEBULAS)
     private val nebulaSpawnFade = FloatArray(MAX_NEBULAS)
     private val nebulaUvX = FloatArray(MAX_NEBULAS)
     private val nebulaUvY = FloatArray(MAX_NEBULAS)
-    private val nebulaUvSpeedX = FloatArray(MAX_NEBULAS)
-    private val nebulaUvSpeedY = FloatArray(MAX_NEBULAS)
+    private val nebulaDetail = FloatArray(MAX_NEBULAS)
+    private val nebulaSpread = FloatArray(MAX_NEBULAS)
 
     private val dustX = FloatArray(MAX_DUST)
     private val dustY = FloatArray(MAX_DUST)
@@ -2920,17 +2920,8 @@ internal class GlStarfieldRenderer(
             val depthDriftScale = (nebulaZ[i] / 1.20f).coerceIn(0.18f, 1f)
             nebulaX[i] += nebulaDriftX[i] * nebulaMotionSpeed * dt * depthDriftScale
             nebulaY[i] += nebulaDriftY[i] * nebulaMotionSpeed * dt * depthDriftScale
-            nebulaRot[i] = wrapAngle(
-                nebulaRot[i] + nebulaSpin[i] * (0.11f + motion * 0.19f) * dt * realismMotionScale
-            )
-            nebulaUvX[i] = wrapPositive(
-                nebulaUvX[i] + nebulaUvSpeedX[i] * (0.018f + motion * 0.036f) * dt * realismMotionScale,
-                1f
-            )
-            nebulaUvY[i] = wrapPositive(
-                nebulaUvY[i] + nebulaUvSpeedY[i] * (0.018f + motion * 0.036f) * dt * realismMotionScale,
-                1f
-            )
+            // Keep the emitting gas fixed in cloud space. Camera motion and
+            // changing sight lines provide parallax without scrolling through noise.
             nebulaSpawnFade[i] = (nebulaSpawnFade[i] + dt * (0.28f + motion * 0.20f)).coerceAtMost(1f)
 
             if (nebulaZ[i] <= 0.14f) {
@@ -2957,14 +2948,14 @@ internal class GlStarfieldRenderer(
             val alphaBase = (0.063f * config.backgroundBrightness * config.nebulaBrightness * (0.70f + closeBoost * 1.22f) / displayZ.pow(0.08f) * fullFade).coerceIn(0f, 0.46f)
             if (alphaBase <= 0.0015f) continue
 
-            val w = softSize * if (clouds == null) 1f else 1.25f
-            val h = w * (0.64f + 0.14f * sin(nebulaRot[i]))
+            val w = softSize * if (clouds == null) 1f else 1.38f * nebulaSpread[i]
+            val h = w * nebulaFlattening[i]
             if (projectedX + w * 1.35f < -1.28f || projectedX - w * 1.35f > 1.28f || projectedY + h * 1.35f < -1.28f || projectedY - h * 1.35f > 1.28f) {
                 continue
             }
 
-            val uvScale = if (clouds == null) 0.74f + closeBoost * 0.62f else 1f
-            val uBase = nebulaUvX[i] + if (clouds == null) 0f else distanceProgress * 0.028f
+            val uvScale = if (clouds == null) nebulaDetail[i] else 0f
+            val uBase = nebulaUvX[i]
             val vBase = nebulaUvY[i]
             val nebulaRed = intensifiedColor(nebulaR[i], paletteIntensity)
             val nebulaGreen = intensifiedColor(nebulaG[i], paletteIntensity)
@@ -2978,7 +2969,7 @@ internal class GlStarfieldRenderer(
             for (lobe in 1 until lobeCount) {
                 val angle = nebulaRot[i] + lobe * 1.43f
                 val wobble = sin(nebulaRot[i] + lobe * 2.11f)
-                val offset = softSize * (0.10f + 0.045f * lobe) * (0.72f + closeBoost * 0.18f)
+                val offset = softSize * (0.10f + 0.045f * lobe) * 0.85f * nebulaSpread[i]
                 val lx = projectedX + cos(angle) * offset * 0.72f
                 val ly = projectedY + sin(angle) * offset * 0.48f
                 val lw = w * (0.30f + 0.055f * lobe) * (0.86f + closeBoost * 0.08f + approachDiffuse * 0.04f)
@@ -3010,8 +3001,8 @@ internal class GlStarfieldRenderer(
 
         if (vertexCount == 0) return
         nebulaBuffer.flip()
-        GLES20.glBlendFunc(if (clouds == null) GLES20.GL_SRC_ALPHA else GLES20.GL_ONE,
-            GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        // These clouds emit light. Thin areas should show the stars and galaxies behind them.
+        GLES20.glBlendFunc(if (clouds == null) GLES20.GL_SRC_ALPHA else GLES20.GL_ONE, GLES20.GL_ONE)
         GLES20.glUseProgram(nebulaProgram)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         if (clouds == null) GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, nebulaTexture)
@@ -3940,7 +3931,7 @@ internal class GlStarfieldRenderer(
         nebulaSize[i] = randomRange(0.22f, 0.62f)
         nebulaSpeed[i] = randomRange(0.72f, 1.34f)
         nebulaRot[i] = randomRange(0f, (Math.PI * 2.0).toFloat())
-        nebulaSpin[i] = randomRange(-1.0f, 1.0f).let { if (abs(it) < 0.24f) it + 0.31f else it }
+        nebulaFlattening[i] = randomRange(0.46f, 0.76f)
         val driftAngle = randomRange(0f, (Math.PI * 2.0).toFloat())
         val driftAmount = randomRange(0.008f, 0.042f)
         nebulaDriftX[i] = cos(driftAngle) * driftAmount
@@ -3948,8 +3939,8 @@ internal class GlStarfieldRenderer(
         nebulaSpawnFade[i] = if (randomDepth) randomRange(0.62f, 1.0f) else 0f
         nebulaUvX[i] = random.nextFloat()
         nebulaUvY[i] = random.nextFloat()
-        nebulaUvSpeedX[i] = randomRange(-1.0f, 1.0f).let { if (abs(it) < 0.22f) it + 0.33f else it }
-        nebulaUvSpeedY[i] = randomRange(-1.0f, 1.0f).let { if (abs(it) < 0.22f) it - 0.33f else it }
+        nebulaDetail[i] = randomRange(0.80f, 1.25f)
+        nebulaSpread[i] = randomRange(0.94f, 1.15f)
         setRandomNebulaColor(i)
     }
 

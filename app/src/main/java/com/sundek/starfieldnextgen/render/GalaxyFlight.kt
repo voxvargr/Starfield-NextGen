@@ -10,6 +10,11 @@ import kotlin.math.sqrt
 /** An inclined disk with a fixed axis and a rotating field of gas and stars. */
 internal class GalaxyFlight(private val index: Int, private val random: Random) {
     private val close = index == 0
+    private val departureLength = if (close) 0.42f else 0.20f
+    private var remaining = 1.0
+    private var offset = 0f
+    private var dirX = 0f
+    private var dirY = 0f
     private var x = 0f
     private var y = 0f
     private var speed = 0f
@@ -33,16 +38,17 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
 
     init {
         reset()
-        depth = 0.54f + (index * 0.31f) % 0.45f
+        remaining = (0.54f + (index * 0.31f) % 0.45f).toDouble()
+        updatePosition()
     }
 
     private fun reset() {
         val angle = if (speed == 0f) (index + random.nextFloat() * 0.65f) * 1.0472f
             else random.nextFloat() * 6.283185f
-        val distance = if (close) 0.145f + random.nextFloat() * 0.038f else 0.23f + 0.32f * random.nextFloat()
-        x = cos(angle) * distance
-        y = sin(angle) * distance
-        speed = if (close) 0.032f + random.nextFloat() * 0.008f else 0.014f + random.nextFloat() * 0.009f
+        offset = if (close) 0.145f + random.nextFloat() * 0.038f else 0.19f + 0.25f * random.nextFloat()
+        dirX = cos(angle)
+        dirY = sin(angle)
+        speed = if (close) 0.025f + random.nextFloat() * 0.006f else 0.011f + random.nextFloat() * 0.007f
         radius = if (close) 0.29f else 0.038f + random.nextFloat() * 0.062f
         inclination = if (index % 3 == 1) 0.24f else 0.51f + random.nextFloat() * 0.36f
         val roll = random.nextFloat() * 6.283185f
@@ -50,7 +56,7 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
         s = sin(roll)
         // Keep the near rim facing out along the path so the disk doesn't flip through edge-on.
         val slope = sqrt(1f - inclination * inclination)
-        tilt = if (y * c - x * s > 0f) -slope else slope
+        tilt = if (dirY * c - dirX * s > 0f) -slope else slope
         seed = random.nextFloat()
         // Roughly 8–10 degrees through the bright part of a cinematic pass at the core.
         // Derive both handedness and speed without disturbing the scene's random stream.
@@ -61,15 +67,29 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
     }
 
     fun advance(travel: Float, spinScale: Float = 1f) {
-        var step = travel * speed
-        if (depth - step <= EXIT) {
-            val remaining = (step - (depth - EXIT)) / speed
+        var step = travel.toDouble() * speed
+        val end = TURN - departureLength
+        while (remaining - step <= end) {
+            val timeLeft = (step - (remaining - end)) / speed
             reset()
-            depth = 1f
-            step = remaining * speed
+            remaining = 1.0
+            step = timeLeft * speed
         }
-        depth -= step
-        rotation += step * spinRate * spinScale
+        remaining -= step
+        updatePosition()
+        rotation += step.toFloat() * spinRate * spinScale
+    }
+
+    // Bend past the disk instead of fading it at a fixed depth. Both velocities are
+    // continuous at the turn. Keep projecting the far arm after the nucleus exits.
+    private fun updatePosition() {
+        val z = remaining.toFloat()
+        val past = (TURN - z).coerceAtLeast(0f)
+        depth = if (past == 0f) z else TURN - past / (1f + past / 0.14f)
+        val t = past / departureLength
+        val lateral = offset + t * t * (if (close) 0.86f else 0.40f)
+        x = dirX * lateral
+        y = dirY * lateral
     }
 
     // GalaxyLayer samples the same curve in reverse to find the unrotated gas and dust.
@@ -79,13 +99,15 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
         val scale = radius * min(width, height)
         rx = scale / width
         ry = scale / height
-        // Include the far rim even after the nucleus has left the screen.
-        val farthest = depth + abs(tilt) * radius * FOV
-        return abs(x) <= farthest + rx && abs(y) <= farthest + ry
+        // A sphere encloses both the inclined disk and the outer stars, including
+        // their height. At the end of the curve even this bound is outside the view.
+        val extent = if (close) HALO_RADIUS else 1f
+        val farthest = depth + extent * radius * FOV
+        return abs(x) <= farthest + extent * rx && abs(y) <= farthest + extent * ry
     }
 
     val opacity: Float get() {
-        val fade = min((1f - depth) / 0.16f, (depth - EXIT) / 0.056f).coerceIn(0f, 1f)
+        val fade = ((1f - depth) / 0.16f).coerceIn(0f, 1f)
         return brightness * fade * fade * (3f - 2f * fade)
     }
 
@@ -95,7 +117,8 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
     fun clipW(v: Float, h: Float = 0f) = depth + radius * FOV * (v * tilt + h * inclination)
 
     private companion object {
-        const val EXIT = 0.11f
+        const val TURN = 0.225f
+        const val HALO_RADIUS = 1.40f // sqrt(1.35² + 0.34²), rounded up
         // Half the short-axis view span at unit depth. Even the nearest rim stays in front.
         const val FOV = 0.36f
     }

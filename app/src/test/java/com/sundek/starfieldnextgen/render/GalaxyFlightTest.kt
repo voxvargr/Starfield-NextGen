@@ -57,7 +57,7 @@ class GalaxyFlightTest {
         g.advance(2f, 0.12f)
         assertEquals(1.12f * first, g.rotation, 0.000001f)
         val seed = g.seed
-        repeat(300) { if (g.seed == seed) g.advance(0.05f) }
+        repeat(620) { if (g.seed == seed) g.advance(0.05f) }
         assertTrue(g.seed != seed)
         assertTrue(abs(g.rotation) < 0.001f)
     }
@@ -90,26 +90,55 @@ class GalaxyFlightTest {
         }
     }
 
-    @Test fun visibleRimsStayInFrontAndRecyclingIsInvisible() {
-        val g = GalaxyFlight(0, Random(17))
-        var passes = 0
-        repeat(30 * 300) {
-            val previous = g.opacity
-            val seed = g.seed
-            g.advance(1f / 30f)
-            if (g.seed != seed) {
-                assertTrue(previous < 0.002f && g.opacity < 0.002f)
-                passes++
-            }
-            assertTrue(g.clipW(-1f) > 0f && g.clipW(1f) > 0f)
-            val visible = g.prepare(1080, 2342)
-            for (v in -1..1) {
-                val y = g.clipY(0f, v.toFloat())
-                val x = g.clipX(0f, v.toFloat())
-                if (max(abs(x), abs(y)) < g.clipW(v.toFloat())) assertTrue(visible)
+    @Test fun allGalaxiesClearTheViewBeforeRecyclingWithoutANearFade() {
+        for ((width, height) in listOf(1080 to 2342, 2342 to 1080, 1080 to 1080)) {
+            repeat(6) { index ->
+                val g = GalaxyFlight(index, Random(17L + index))
+                var passes = 0
+                repeat(30 * 360) {
+                    val seed = g.seed
+                    val visible = g.prepare(width, height)
+                    assertTrue(g.clipW(-1f) > 0f && g.clipW(1f) > 0f)
+                    if (g.depth < 0.8f && visible) assertEquals(g.brightness, g.opacity, 0f)
+                    for (v in -1..1) {
+                        val y = g.clipY(0f, v.toFloat())
+                        val x = g.clipX(0f, v.toFloat())
+                        if (max(abs(x), abs(y)) < g.clipW(v.toFloat())) assertTrue(visible)
+                    }
+                    g.advance(1f / 30f)
+                    if (g.seed != seed) {
+                        assertTrue("Old disk or halo still on screen", !visible)
+                        assertTrue("New galaxy popped into view", g.opacity < 0.002f)
+                        passes++
+                    }
+                }
+                assertTrue(passes >= 3)
             }
         }
-        assertTrue(passes >= 10)
+    }
+
+    @Test fun spiralArmsContinueThroughTheEdgeAfterCorePasses() {
+        val g = GalaxyFlight(0, Random(42))
+        val seed = g.seed
+        var armFrames = 0
+        var centerFrames = 0
+        while (seed == g.seed) {
+            g.prepare(1080, 2342)
+            val center = max(abs(g.clipX(0f, 0f)), abs(g.clipY(0f, 0f)))
+            if (center < g.depth) centerFrames++
+            else if ((0..31).any {
+                val angle = it * (Math.PI * 2 / 32)
+                val u = 0.7f * kotlin.math.cos(angle).toFloat()
+                val v = 0.7f * kotlin.math.sin(angle).toFloat()
+                max(abs(g.clipX(u, v)), abs(g.clipY(u, v))) < g.clipW(v)
+            }) {
+                assertEquals(1f, g.opacity, 0f)
+                armFrames++
+            }
+            g.advance(1f / 60f)
+        }
+        assertTrue(centerFrames > 11 * 60)
+        assertTrue("Visible arm should linger for seconds", armFrames > 2 * 60)
     }
 
     @Test fun rotatingTheSurfaceKeepsTheDiskScaleInPixels() {

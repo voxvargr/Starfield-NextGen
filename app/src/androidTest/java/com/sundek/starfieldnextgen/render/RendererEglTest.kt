@@ -78,6 +78,38 @@ class RendererEglTest {
         }
     }
 
+    @Test fun nebulaeAddLightWithoutMaskingTheBackground() {
+        val context = InstrumentationRegistry.getInstrumentation().context
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        fun sky(advanced: Boolean, clouds: Boolean): ByteArray {
+            StarfieldPrefs.prefs(context).edit().clear()
+                .putInt(StarfieldPrefs.KEY_NEBULA_COUNT, 16)
+                .putInt(StarfieldPrefs.KEY_NEBULA_BRIGHTNESS, 100)
+                .putInt(StarfieldPrefs.KEY_DEEP_SKY_AMOUNT, 70)
+                .putInt(StarfieldPrefs.KEY_FLIGHT_SPEED, 20)
+                .putBoolean(StarfieldPrefs.KEY_NEBULAS, clouds)
+                .putBoolean(StarfieldPrefs.KEY_BRIGHT_EVENTS, false)
+                .apply()
+            return withRenderer(context, advanced = advanced) {
+                it.resize(255, 511)
+                capture(it, 255, 511)
+            }
+        }
+        for (advanced in listOf(false, true)) {
+            if (advanced && manager.deviceConfigurationInfo.reqGlEsVersion < 0x30001) continue
+            val clear = sky(advanced, false)
+            val cloudy = sky(advanced, true)
+            var lit = 0
+            for (i in clear.indices) {
+                if (i % 4 == 3) continue
+                val light = (cloudy[i].toInt() and 255) - (clear[i].toInt() and 255)
+                assertTrue("Cloud darkened background light", light >= -2)
+                if (light > 4) lit++
+            }
+            assertTrue("Expected luminous gas", lit > 1000)
+        }
+    }
+
     @Test fun starsResolveAroundTheIncomingGalaxyAndDisappearWithTheLayer() {
         val context = InstrumentationRegistry.getInstrumentation().context
         StarfieldPrefs.prefs(context).edit().clear()

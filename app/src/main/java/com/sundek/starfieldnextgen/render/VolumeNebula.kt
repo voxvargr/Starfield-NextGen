@@ -53,10 +53,14 @@ internal class VolumeNebula {
             flat out vec4 dye;
             void main() {
                 gl_Position = vec4(a_Position, 0.0, 1.0);
-                direction = a_Position * vec2(0.24, 0.36);
-                local = a_Uv * 2.0 - 1.0;
-                vec2 offset = a_NoiseUv - a_Uv;
-                origin = vec3(offset, offset.x - offset.y);
+                // a_NoiseUv is one fixed seed shared by every corner of this volume.
+                float angle = 6.283185 * a_NoiseUv.y;
+                float c = cos(angle);
+                float s = sin(angle);
+                mat2 basis = mat2(c, s, -s, c);
+                direction = basis * (a_Position * vec2(0.16, 0.23));
+                local = basis * (a_Uv * 2.0 - 1.0);
+                origin = vec3(a_NoiseUv, a_NoiseUv.x - a_NoiseUv.y);
                 dye = a_Color;
             }
         """
@@ -83,29 +87,29 @@ internal class VolumeNebula {
                 vec3 sum = vec3(0.0);
                 float transmission = 1.0;
                 for (int i = 0; i < u_Steps; i++) {
-                    vec3 q = origin + p * vec3(0.078, 0.099, 0.042);
+                    vec3 q = origin + p * vec3(0.076, 0.101, 0.042);
                     float base = noiseAt(q);
-                    // Fold the finer layers along the large-scale density contours.
-                    vec3 swirl = (base - 0.5) * vec3(0.044, -0.029, 0.016);
-                    float ridges = 1.0 - abs(2.0 * noiseAt(q * 3.0 + swirl) - 1.0);
-                    float field = base * 0.58 + ridges * 0.24
-                                + noiseAt(q * 7.0 + swirl * 2.0) * 0.18;
-                    float edge = 1.0 - smoothstep(0.10, 0.94, dot(p,p));
-                    float density = edge * smoothstep(0.50, 0.76, field);
-                    float opacity = 1.0 - exp(-ds * density * dye.a * 4.8);
+                    float detail = noiseAt(q * 2.7 + vec3(0.036,-0.033,0.017) * base);
+                    float fine = noiseAt(q * 8.0 + vec3(-0.030,0.041,0.019) * detail);
+                    float field = 0.51 * base + 0.31 * detail + 0.18 * fine;
+                    // A diffuse envelope remains between the brighter filaments.
+                    float ridge = 1.0 - smoothstep(0.0, 0.095, abs(field - 0.64));
+                    float envelope = smoothstep(0.22, 0.84, field);
+                    float edge = 1.0 - smoothstep(0.025, 0.95, dot(p,p) + 0.52 * p.y * p.y);
+                    float density = edge * (0.050 + envelope * (0.31 + 0.89 * ridge));
+                    float opacity = 1.0 - exp(-ds * density * dye.a * 3.55);
                     // Look toward the key light for extinction. An embedded warm source
                     // also illuminates gas on the shadow side of dense filaments.
-                    float key = 1.0 - 0.90 * noiseAt(q + vec3(-0.010,0.009,-0.012));
-                    vec3 toLight = p - vec3(-0.26, 0.18, -0.04);
-                    float embedded = 0.044 / (0.072 + dot(toLight,toLight));
-                    vec3 lit = dye.rgb * mix(vec3(0.32,0.43,0.70), vec3(1.28,1.16,1.10), key);
-                    lit += vec3(1.0,0.74,0.51) * embedded * (0.10 + ridges * 1.2);
+                    float key = 1.0 - 0.72 * noiseAt(q + vec3(-0.010,0.009,-0.012));
+                    vec3 toLight = p - vec3(0.72 * (origin.x - 0.5), 0.12, -0.04);
+                    float embedded = 0.022 / (0.048 + dot(toLight,toLight));
+                    vec3 lit = dye.rgb * mix(vec3(0.44,0.55,0.82), vec3(1.17,1.08,1.10), key);
+                    lit += vec3(0.96,0.81,0.71) * (embedded + 0.10 * fine) * (0.22 + ridge);
                     sum += transmission * opacity * lit;
                     transmission *= 1.0 - opacity;
                     p += ray * ds;
                 }
-                float boundary = max(abs(local.x),abs(local.y));
-                frag = vec4(sum, 1.0 - transmission) * (1.0 - smoothstep(0.87,1.0,boundary));
+                frag = vec4(sum, 1.0 - transmission) * (1.0 - smoothstep(0.74,1.0,dot(local,local)));
             }
         """
     }
