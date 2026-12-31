@@ -804,7 +804,8 @@ class GlStarfieldRenderer(
 
         clock.advance(dt)
         if (brightness > 0f) drawBackdrop(clock.backdropPhase)
-        galaxyLayer.draw(dt, config, width, height, nebulaTexture)
+        galaxyLayer.draw(dt, config, width, height, nebulaTexture, offscreen)
+        if (galaxyLayer.pointCount > 0) drawPointBuffer(galaxyLayer.points, galaxyLayer.pointCount)
         if (AstronomyFeatureGate.EXTENDED_OBJECTS_ENABLED) {
             deepSkyRenderer.drawBackground(clock.legacyTime, config, runtimeQualityScale)
         }
