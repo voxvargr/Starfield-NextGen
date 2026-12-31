@@ -18,6 +18,7 @@ import com.sundek.starfieldnextgen.render.GlStarfieldRenderer
 import com.sundek.starfieldnextgen.settings.PreviewPresentation
 import com.sundek.starfieldnextgen.settings.StarfieldPrefs
 import java.util.Locale
+import java.util.Random
 
 /** All EGL and scheduling state belongs to this looper. No periodic work while idle. */
 internal class GlWallpaperThread(
@@ -39,6 +40,7 @@ internal class GlWallpaperThread(
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+    private val flight = GlStarfieldRenderer.Flight(Random().nextLong())
     private var renderer: GlStarfieldRenderer? = null
     private var frameRateHintFps = -1
     private var performanceScale = 1f
@@ -426,7 +428,7 @@ internal class GlWallpaperThread(
             resizeRequested = true
         }
         if (renderer == null) {
-            renderer = GlStarfieldRenderer(appContext, allowPreviewTestRequests).also {
+            renderer = GlStarfieldRenderer(appContext, allowPreviewTestRequests, flight = flight).also {
                 it.init()
                 it.setPerformanceScale(requestedPerformanceScale())
             }

@@ -14,6 +14,8 @@ Open **Settings** in the app and try a preset. Tap the sky in the preview to hid
 
 Adjust background brightness separately from stars for legible home-screen icons. Set galaxy density to zero for a classic starfield. Close-up planet detail switches from points to lit disks as planets approach. **Auto** keeps small distant planets inexpensive. Experimental comets, black holes and the extended astronomy showcase remain disabled.
 
+Galaxies rotate slowly, with the inner arms moving faster than the outskirts. Flights cross quiet gaps and crowded star bands. **Star density** sets the peak population. **Flight speed** controls how quickly you cross each region.
+
 ## Power and performance
 
 The preview and live wallpaper share the same display-synchronized renderer. The preview reports delivered FPS, the requested limit and runtime quality. These numbers describe the preview surface. Android can deliver a different refresh rate on the home screen.

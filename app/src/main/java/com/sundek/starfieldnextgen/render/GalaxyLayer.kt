@@ -39,8 +39,8 @@ internal class GalaxyLayer(private val random: Random) {
             val r = 0.075f + 0.77f * rng.nextFloat()
             val angle = -ln(0.14f + r) * (3.3f + seed * 1.75f) - seed * 6.28f +
                 (if (rng.nextBoolean()) 0f else 3.141593f) + (rng.nextFloat() - 0.5f) * 1.25f
-            knots[i] = cos(angle) * r
-            knots[i + 1] = sin(angle) * r
+            knots[i] = r
+            knots[i + 1] = angle
             knots[i + 2] = (rng.nextFloat() - rng.nextFloat()) * (0.18f - 0.12f * r)
             knots[i + 3] = (0.18f + rng.nextFloat() * 0.82f) * (1f - r * r)
         }
@@ -51,8 +51,10 @@ internal class GalaxyLayer(private val random: Random) {
         if (reveal <= 0f) return
         if (g.seed != knotSeed) seedKnots(g.seed)
         for (i in knots.indices step 4) {
-            val u = knots[i]
-            val v = knots[i + 1]
+            val r = knots[i]
+            val angle = knots[i + 1] + g.rotationAt(r)
+            val u = cos(angle) * r
+            val v = sin(angle) * r
             val h = knots[i + 2]
             val w = g.clipW(v, h)
             val x = g.clipX(u, v, h) / w
@@ -91,7 +93,8 @@ internal class GalaxyLayer(private val random: Random) {
             val weight = (config.deepSkyAmount * galaxies.size - i).coerceIn(0f, 1f)
             if (weight <= 0f) break
             val g = galaxies[i]
-            g.advance(travel)
+            // Style already changes flight time. It also limits total rotation per pass.
+            g.advance(travel, spinScale = style)
             if (!g.prepare(width, height)) continue
             val alpha = weight * g.opacity * config.backgroundBrightness * (0.54f + 0.34f * config.deepSkyAmount)
             if (alpha <= 0f) continue
@@ -100,7 +103,7 @@ internal class GalaxyLayer(private val random: Random) {
                 val u = if (corner and 1 == 0) -1f else 1f
                 val v = if (corner and 2 == 0) -1f else 1f
                 buffer.put(g.clipX(u, v)).put(g.clipY(u, v)).put(g.clipW(v))
-                buffer.put(u).put(v).put(g.seed).put(g.inclination).put(alpha)
+                buffer.put(u).put(v).put(g.seed).put(g.inclination).put(alpha).put(g.rotation)
             }
             visible++
         }
@@ -113,7 +116,7 @@ internal class GalaxyLayer(private val random: Random) {
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
         bind(position, 0, 3)
         bind(local, 3, 2)
-        bind(params, 5, 3)
+        bind(params, 5, 4)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, visible * 6)
         GLES20.glDisableVertexAttribArray(position)
         GLES20.glDisableVertexAttribArray(local)
@@ -133,15 +136,15 @@ internal class GalaxyLayer(private val random: Random) {
     }
 
     private companion object {
-        const val VERTEX_FLOATS = 8
+        const val VERTEX_FLOATS = 9
         const val KNOT_COUNT = 480
         val CORNERS = intArrayOf(0, 1, 3, 0, 3, 2)
         const val VERTEX = """
             attribute vec3 a_Position;
             attribute vec2 a_Local;
-            attribute vec3 a_Params;
+            attribute vec4 a_Params;
             varying vec2 v_Local;
-            varying vec3 v_Params;
+            varying vec4 v_Params;
             void main() {
                 gl_Position = vec4(a_Position.xy, 0.0, a_Position.z);
                 v_Local = a_Local;
@@ -151,12 +154,17 @@ internal class GalaxyLayer(private val random: Random) {
         const val FRAGMENT = """
             precision mediump float;
             varying vec2 v_Local;
-            varying vec3 v_Params;
+            varying vec4 v_Params;
             uniform sampler2D u_Noise;
             void main() {
-                vec2 p = v_Local;
-                float r = length(p);
+                float r = length(v_Local);
                 if (r >= 1.0) discard;
+                // Inverse of GalaxyFlight.rotationAt. Rotate the disk material, keeping
+                // its projected tilt and the apparent edge-on dust lane fixed.
+                float spin = v_Params.w / (1.0 + 1.65 * r * r);
+                float c = cos(spin);
+                float s = sin(spin);
+                vec2 p = mat2(c, -s, s, c) * v_Local;
                 float seed = v_Params.x;
                 vec3 clouds = texture2D(u_Noise, p * 0.52 + vec2(seed, seed * 3.1)).rgb;
                 float theta = atan(p.y, p.x + 0.0001);
@@ -167,7 +175,7 @@ internal class GalaxyLayer(private val random: Random) {
                 float dust = smoothstep(0.52, 0.83, clouds.g + 0.23 * cos(phase * 2.0 + 1.2));
                 float lanes = smoothstep(0.20, 0.74, clouds.g + 0.16 * sin(phase * 4.0));
                 float edgeOn = 1.0 - smoothstep(0.26, 0.53, v_Params.y);
-                float lane = (1.0 - smoothstep(0.01, 0.19, abs(p.y + 0.16 * (clouds.r - 0.5)))) * edgeOn;
+                float lane = (1.0 - smoothstep(0.01, 0.19, abs(v_Local.y + 0.16 * (clouds.r - 0.5)))) * edgeOn;
                 float disk = exp(-2.65 * r) * (1.0 - smoothstep(0.55, 1.0, r));
                 float bulge = exp(-12.0 * r);
                 float knots = smoothstep(0.54, 0.83, 0.63 * clouds.b + 0.37 * filaments);

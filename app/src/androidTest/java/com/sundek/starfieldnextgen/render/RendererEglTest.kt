@@ -40,6 +40,76 @@ class RendererEglTest {
             .putInt(StarfieldPrefs.KEY_DEEP_SKY_AMOUNT, 80)
             .putBoolean(StarfieldPrefs.KEY_BRIGHT_EVENTS, false)
             .apply()
+        return withRenderer(context) { renderer ->
+            renderer.resize(255, 511)
+            renderer.reloadSettings()
+            val first = capture(renderer, 255, 511)
+            assertTrue(renderer.snapshotStats().visibleGalaxies > 0)
+            val second = capture(renderer, 255, 511)
+            prefs.edit().putBoolean(StarfieldPrefs.KEY_ECONOMICAL_CLOUDS, true).apply()
+            renderer.reloadSettings()
+            val half = capture(renderer, 255, 511)
+            renderer.resize(511, 255)
+            val rotated = capture(renderer, 511, 255)
+            prefs.edit().putInt(StarfieldPrefs.KEY_BACKGROUND_BRIGHTNESS, 0).apply()
+            renderer.reloadSettings()
+            val foreground = capture(renderer, 511, 255)
+            assertEquals(0, renderer.snapshotStats().visibleGalaxies)
+            assertEquals(0, renderer.snapshotStats().visibleNebulas)
+            listOf(first, second, half, rotated, foreground)
+        }
+    }
+
+    @Test fun sparseGapsAndDenseArmsAffectStarsAndFlybysWithBackgroundOff() {
+        val context = InstrumentationRegistry.getInstrumentation().context
+        StarfieldPrefs.prefs(context).edit().clear()
+            .putInt(StarfieldPrefs.KEY_STAR_COUNT, 1200)
+            .putInt(StarfieldPrefs.KEY_FLIGHT_SPEED, 100)
+            .putInt(StarfieldPrefs.KEY_BACKGROUND_BRIGHTNESS, 0)
+            .putBoolean(StarfieldPrefs.KEY_BRIGHT_EVENTS, false)
+            .apply()
+        withRenderer(context) { renderer ->
+            renderer.resize(128, 256)
+            var crossedGap = false
+            var crossedArm = false
+            repeat(800) {
+                renderer.draw(0.05f)
+                val stats = renderer.snapshotStats()
+                assertEquals(0, stats.visibleGalaxies)
+                assertTrue(stats.renderedStars in 1..stats.configuredStars)
+                assertTrue(stats.renderedFlybySystems in 1..stats.configuredFlybySystems)
+                if (stats.renderedStars < 120 && stats.renderedFlybySystems < 6) crossedGap = true
+                if (crossedGap && stats.renderedStars == stats.configuredStars &&
+                    stats.renderedFlybySystems == stats.configuredFlybySystems) crossedArm = true
+            }
+            assertTrue("Expected a sparse stretch followed by a dense arm", crossedArm)
+        }
+    }
+
+    @Test fun resumeInAGapAfterReleasingGlResources() {
+        val context = InstrumentationRegistry.getInstrumentation().context
+        StarfieldPrefs.prefs(context).edit().clear()
+            .putInt(StarfieldPrefs.KEY_STAR_COUNT, 1200)
+            .putBoolean(StarfieldPrefs.KEY_BRIGHT_EVENTS, false)
+            .apply()
+        val flight = GlStarfieldRenderer.Flight(42)
+        flight.regions.advance(6.6f)
+        repeat(2) {
+            withRenderer(context, flight) { renderer ->
+                renderer.resize(128, 256)
+                renderer.draw(1f / 30f)
+                val stats = renderer.snapshotStats()
+                assertTrue(stats.renderedStars in 1..100)
+                assertTrue(stats.visibleGalaxies > 0)
+            }
+        }
+    }
+
+    private fun <T> withRenderer(
+        context: Context,
+        flight: GlStarfieldRenderer.Flight = GlStarfieldRenderer.Flight(Random(42).nextLong()),
+        draw: (GlStarfieldRenderer) -> T
+    ): T {
         val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
         check(EGL14.eglInitialize(display, null, 0, null, 0))
         var surface = EGL14.EGL_NO_SURFACE
@@ -61,25 +131,10 @@ class RendererEglTest {
             gl = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, version, 0)
             check(surface != EGL14.EGL_NO_SURFACE && gl != EGL14.EGL_NO_CONTEXT)
             check(EGL14.eglMakeCurrent(display, surface, surface, gl))
-            val renderer = GlStarfieldRenderer(context, random = Random(42))
+            val renderer = GlStarfieldRenderer(context, random = Random(42), flight = flight)
             try {
                 renderer.init()
-                renderer.resize(255, 511)
-                renderer.reloadSettings()
-                val first = capture(renderer, 255, 511)
-                assertTrue(renderer.snapshotStats().visibleGalaxies > 0)
-                val second = capture(renderer, 255, 511)
-                prefs.edit().putBoolean(StarfieldPrefs.KEY_ECONOMICAL_CLOUDS, true).apply()
-                renderer.reloadSettings()
-                val half = capture(renderer, 255, 511)
-                renderer.resize(511, 255)
-                val rotated = capture(renderer, 511, 255)
-                prefs.edit().putInt(StarfieldPrefs.KEY_BACKGROUND_BRIGHTNESS, 0).apply()
-                renderer.reloadSettings()
-                val foreground = capture(renderer, 511, 255)
-                assertEquals(0, renderer.snapshotStats().visibleGalaxies)
-                assertEquals(0, renderer.snapshotStats().visibleNebulas)
-                return listOf(first, second, half, rotated, foreground)
+                return draw(renderer)
             } finally {
                 renderer.release()
                 assertEquals(GLES20.GL_NO_ERROR, GLES20.glGetError())

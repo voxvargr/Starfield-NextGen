@@ -7,7 +7,7 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/** A fixed, inclined disk. The camera advances along Z, with the same vanishing point as the stars. */
+/** An inclined disk with a fixed axis and a rotating field of gas and stars. */
 internal class GalaxyFlight(private val index: Int, private val random: Random) {
     private val close = index == 0
     private var x = 0f
@@ -19,6 +19,9 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
     private var rx = 0f
     private var ry = 0f
     private var radius = 0f
+    private var spinRate = 0f
+    var rotation = 0f
+        private set
     var depth = 1f
         private set
     var inclination = 0f
@@ -49,23 +52,34 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
         val slope = sqrt(1f - inclination * inclination)
         tilt = if (y * c - x * s > 0f) -slope else slope
         seed = random.nextFloat()
+        // Roughly 8–10 degrees through the bright part of a cinematic pass at the core.
+        // Derive both handedness and speed without disturbing the scene's random stream.
+        spinRate = (if ((seed * 11f) % 1f < 0.5f) 1f else -1f) *
+            (0.225f + 0.055f * ((seed * 17f) % 1f))
+        rotation = 0f
         brightness = if (close) 1f else 0.52f + random.nextFloat() * 0.35f
     }
 
-    fun advance(travel: Float) {
-        depth -= travel * speed
-        if (depth <= EXIT) {
-            val remaining = (EXIT - depth) / speed
+    fun advance(travel: Float, spinScale: Float = 1f) {
+        var step = travel * speed
+        if (depth - step <= EXIT) {
+            val remaining = (step - (depth - EXIT)) / speed
             reset()
-            depth = 1f - remaining * speed
+            depth = 1f
+            step = remaining * speed
         }
+        depth -= step
+        rotation += step * spinRate * spinScale
     }
+
+    // GalaxyLayer samples the same curve in reverse to find the unrotated gas and dust.
+    fun rotationAt(r: Float) = rotation / (1f + 1.65f * r * r)
 
     fun prepare(width: Int, height: Int): Boolean {
         val scale = radius * min(width, height)
         rx = scale / width
         ry = scale / height
-        // Test against the nearest possible rim, including after the nucleus has left the screen.
+        // Include the far rim even after the nucleus has left the screen.
         val farthest = depth + abs(tilt) * radius * FOV
         return abs(x) <= farthest + rx && abs(y) <= farthest + ry
     }

@@ -1,3 +1,1 @@
-2.2.0 adds Cinematic Voyage, Quiet Cruise and galaxy flybys with depth and parallax.
-
-Updates v2.1.1 directly. Voyage Preview 1 used a different key. Export your presets before switching from that preview.
+2.3.0 adds slowly rotating galaxies and flights through sparse stretches and dense star bands.

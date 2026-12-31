@@ -8,6 +8,44 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GalaxyFlightTest {
+    @Test fun spinVariesByDiskAndRadiusWhileTheAxisStaysFixed() {
+        val directions = mutableSetOf<Boolean>()
+        val speeds = mutableSetOf<Int>()
+        val random = Random(123)
+        repeat(48) {
+            val g = GalaxyFlight(0, random)
+            g.prepare(1080, 2342)
+            val x = g.clipX(0.4f, 0.7f)
+            val y = g.clipY(0.4f, 0.7f)
+            g.advance(8f)
+            assertEquals(x, g.clipX(0.4f, 0.7f), 0f)
+            assertEquals(y, g.clipY(0.4f, 0.7f), 0f)
+            val inner = g.rotationAt(0.1f)
+            val rim = g.rotationAt(0.9f)
+            assertTrue(inner * rim > 0f && abs(inner) > 2f * abs(rim))
+            val degrees = Math.toDegrees(abs(inner).toDouble()) * 0.65 / (0.54f - g.depth)
+            assertTrue(degrees in 8.0..10.5)
+            directions.add(inner > 0f)
+            speeds.add((degrees * 10).toInt())
+        }
+        assertEquals(2, directions.size)
+        assertTrue(speeds.size > 8)
+    }
+
+    @Test fun styleChangesOnlyAffectFutureSpinAndNewPassesStartFresh() {
+        val g = GalaxyFlight(0, Random(13))
+        g.advance(2f)
+        val first = g.rotation
+        g.advance(0f, 0.12f)
+        assertEquals(first, g.rotation, 0f)
+        g.advance(2f, 0.12f)
+        assertEquals(1.12f * first, g.rotation, 0.000001f)
+        val seed = g.seed
+        repeat(300) { if (g.seed == seed) g.advance(0.05f) }
+        assertTrue(g.seed != seed)
+        assertTrue(abs(g.rotation) < 0.001f)
+    }
+
     @Test fun nearRimExpandsFasterThanFarRim() {
         val g = GalaxyFlight(0, Random(42))
         g.prepare(1080, 2342)
@@ -32,6 +70,7 @@ class GalaxyFlightTest {
             val g = simulate(fps)
             assertEquals(reference.seed, g.seed, 0f)
             assertEquals(reference.depth, g.depth, 0.0002f)
+            assertEquals(reference.rotation, g.rotation, 0.0001f)
         }
     }
 
