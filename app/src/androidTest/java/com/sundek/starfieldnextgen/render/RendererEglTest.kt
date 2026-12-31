@@ -130,6 +130,74 @@ class RendererEglTest {
         }
     }
 
+    @Test fun extraArmStarsScaleWithDensityAndFadeOutsideTheDisk() {
+        val context = InstrumentationRegistry.getInstrumentation().context
+        withRenderer(context) {
+            val layer = ArmStarLayer()
+            val pixels = ByteBuffer.allocateDirect(256 * 512 * 4)
+            fun litPixels(stars: Int, light: Float): Int {
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                layer.draw(0f, 0.35f, light, stars, 256, 512, 256f)
+                GLES20.glReadPixels(0, 0, 256, 512, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels)
+                return (0 until pixels.capacity() step 4).count { (pixels[it].toInt() and 255) > 20 }
+            }
+            layer.init()
+            try {
+                GLES20.glViewport(0, 0, 256, 512)
+                GLES20.glClearColor(0f, 0f, 0f, 1f)
+                GLES20.glEnable(GLES20.GL_BLEND)
+                val normal = litPixels(StarfieldPrefs.DEFAULT_STAR_COUNT, 0.75f)
+                assertTrue(normal > 1000)
+                assertTrue(litPixels(StarfieldPrefs.MAX_STAR_COUNT, 0.75f) > normal * 2)
+                assertTrue(litPixels(StarfieldPrefs.MIN_STAR_COUNT, 0.75f) < normal / 10)
+                assertTrue(litPixels(StarfieldPrefs.DEFAULT_STAR_COUNT, 0.15f) < normal)
+                assertEquals(0, litPixels(StarfieldPrefs.MAX_STAR_COUNT, 0f))
+            } finally {
+                layer.release()
+            }
+        }
+    }
+
+    @Test fun centralCrossingFillsTheGapAndRespectsTheNebulaSwitch() {
+        val context = InstrumentationRegistry.getInstrumentation().context
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val prefs = StarfieldPrefs.prefs(context)
+        for (advanced in listOf(false, true)) {
+            if (advanced && manager.deviceConfigurationInfo.reqGlEsVersion < 0x30001) continue
+            prefs.edit().clear().putInt(StarfieldPrefs.KEY_DEEP_SKY_AMOUNT, 72)
+                .putInt(StarfieldPrefs.KEY_FLIGHT_SPEED, 38)
+                .putInt(StarfieldPrefs.KEY_NEBULA_COUNT, 7)
+                .putInt(StarfieldPrefs.KEY_STAR_COUNT, 5400).apply()
+            val flight = GlStarfieldRenderer.Flight(Random(42).nextLong())
+            val field = flight.galaxies.armField
+            withRenderer(context, flight, advanced) { renderer ->
+                renderer.resize(128, 256)
+                renderer.draw(0.05f)
+                assertEquals(0, field.starCount)
+                assertEquals(0, field.cloudCount)
+                repeat(620) { renderer.draw(0.05f) }
+                assertTrue(field.starCount > 300 && field.cloudCount >= 2)
+                assertTrue(flight.regions.starTarget(5400) > 3200)
+                assertTrue(renderer.snapshotStats().visibleNebulas >= field.cloudCount)
+                prefs.edit().putBoolean(StarfieldPrefs.KEY_NEBULAS, false).apply()
+                renderer.reloadSettings()
+                renderer.draw(0.05f)
+                assertTrue(field.starCount > 300)
+                assertEquals(0, field.cloudCount)
+                assertEquals(0, renderer.snapshotStats().visibleNebulas)
+                prefs.edit().putBoolean(StarfieldPrefs.KEY_NEBULAS, true).apply()
+                renderer.reloadSettings()
+                renderer.draw(0.05f)
+                assertTrue(field.cloudCount >= 2)
+                repeat(330) { renderer.draw(0.05f) }
+                assertEquals(0, field.starCount)
+                assertEquals(0, field.cloudCount)
+                assertEquals(0f, field.strength, 0f)
+                assertEquals(0, GLES20.glGetError())
+            }
+        }
+    }
+
     private fun renderSequence(context: Context, advanced: Boolean = false): List<ByteArray> {
         val prefs = StarfieldPrefs.prefs(context)
         prefs.edit().clear()

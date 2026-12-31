@@ -7,7 +7,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Random
 import kotlin.math.cos
-import kotlin.math.ln
 import kotlin.math.min
 import kotlin.math.sin
 
@@ -19,7 +18,9 @@ internal class GalaxyLayer(private val random: Random) {
     private val knots = FloatArray(KNOT_COUNT * 4)
     private val revealDepth = FloatArray(KNOT_COUNT)
     private var knotSeed = -1f
-    val points = ByteBuffer.allocateDirect(KNOT_COUNT * 7 * 4)
+    val armField = ArmField()
+    private val armStars = ArmStarLayer()
+    val points = ByteBuffer.allocateDirect((KNOT_COUNT + ArmField.STARS) * 7 * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer()
     var pointCount = 0
         private set
@@ -39,7 +40,7 @@ internal class GalaxyLayer(private val random: Random) {
         for (i in knots.indices step 4) {
             val outer = i >= INNER_COUNT * 4
             val r = if (outer) 0.50f + 0.85f * rng.nextFloat() else 0.075f + 0.77f * rng.nextFloat()
-            val angle = -ln(0.14f + r) * (3.3f + seed * 1.75f) - seed * 6.28f +
+            val angle = GalaxyFlight.spiralAngle(r, seed) +
                 (if (rng.nextBoolean()) 0f else 3.141593f) +
                 (rng.nextFloat() - 0.5f) * (if (outer) 1.6f + r * r else 1.25f)
             knots[i] = r
@@ -78,7 +79,8 @@ internal class GalaxyLayer(private val random: Random) {
             points.put(x).put(y).put(diameter)
             if (warm) points.put(1f).put(0.84f).put(0.67f)
             else points.put(0.64f + 0.3f * light).put(0.78f).put(1f)
-            points.put(alpha * reveal * light * if (outer) 0.88f else 0.68f)
+            val nearFade = min(1f, (w - 0.018f) / 0.020f)
+            points.put(alpha * reveal * nearFade * light * if (outer) 0.88f else 0.68f)
             pointCount++
         }
     }
@@ -89,11 +91,13 @@ internal class GalaxyLayer(private val random: Random) {
         local = GLES20.glGetAttribLocation(program, "a_Local")
         params = GLES20.glGetAttribLocation(program, "a_Params")
         noise = GLES20.glGetUniformLocation(program, "u_Noise")
+        armStars.init()
     }
 
     fun draw(dt: Float, config: StarfieldConfig, width: Int, height: Int, texture: Int, halfResolution: Boolean) {
         visible = 0
         pointCount = 0
+        armField.clear()
         points.clear()
         if (program == 0 || config.deepSkyAmount <= 0f || config.backgroundBrightness <= 0f) return
         buffer.clear()
@@ -113,15 +117,27 @@ internal class GalaxyLayer(private val random: Random) {
             if (!g.prepare(width, height)) continue
             val alpha = weight * g.opacity * config.backgroundBrightness * (0.54f + 0.34f * config.deepSkyAmount)
             if (alpha <= 0f) continue
-            if (i == 0) projectKnots(g, alpha, if (halfResolution) size * 0.5f else size)
+            val arm = g.crossing
+            if (i == 0) {
+                val pointSize = if (halfResolution) size * 0.5f else size
+                projectKnots(g, alpha, pointSize)
+                if (arm != null) {
+                    armField.project(arm, g.seed, alpha, config, width, height, pointSize, points)
+                    pointCount += armField.starCount
+                    armStars.draw(arm.distance, g.seed, arm.light * alpha, config.starCount, width, height, pointSize)
+                }
+            }
+            val diskAlpha = alpha * (arm?.diskLight ?: 1f)
+            if (diskAlpha <= 0f) continue
             for (corner in CORNERS) {
                 val u = if (corner and 1 == 0) -1f else 1f
                 val v = if (corner and 2 == 0) -1f else 1f
                 buffer.put(g.clipX(u, v)).put(g.clipY(u, v)).put(g.clipW(v))
-                buffer.put(u).put(v).put(g.seed).put(g.inclination).put(alpha).put(g.rotation)
+                buffer.put(u).put(v).put(g.seed).put(g.inclination).put(diskAlpha).put(g.rotation)
             }
             visible++
         }
+        points.flip()
         if (visible == 0) return
         buffer.flip()
         GLES20.glUseProgram(program)
@@ -146,6 +162,7 @@ internal class GalaxyLayer(private val random: Random) {
     }
 
     fun release() {
+        armStars.release()
         if (program != 0) GLES20.glDeleteProgram(program)
         program = 0
     }
@@ -162,7 +179,7 @@ internal class GalaxyLayer(private val random: Random) {
             varying vec2 v_Local;
             varying vec4 v_Params;
             void main() {
-                gl_Position = vec4(a_Position.xy, 0.0, a_Position.z);
+                gl_Position = vec4(a_Position.xy, 0.006, a_Position.z);
                 v_Local = a_Local;
                 v_Params = a_Params;
             }
@@ -200,7 +217,8 @@ internal class GalaxyLayer(private val random: Random) {
                 vec3 light = vec3(1.0,0.82,0.60) * (bulge + 0.23 * disk);
                 light += blue * disk * (0.26 + arm * (0.65 + 1.7 * knots)) * (0.28 + lanes)
                     * (0.64 + 0.78 * wisps);
-                gl_FragColor = vec4(light * (1.0 - 0.84 * lane) * (1.0 - 0.50 * dust * smoothstep(0.04, 0.20, r)), v_Params.z);
+                float nearFade = smoothstep(0.006, 0.045, 1.0 / gl_FragCoord.w);
+                gl_FragColor = vec4(light * (1.0 - 0.84 * lane) * (1.0 - 0.50 * dust * smoothstep(0.04, 0.20, r)), v_Params.z * nearFade);
             }
         """
     }

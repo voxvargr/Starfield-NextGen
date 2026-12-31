@@ -9,10 +9,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GalaxyFlightTest {
-    @Test fun closeDiskSpansTheShortAxisBeforeTheCoreLeavesTheFrame() {
+    @Test fun centralDiskSpansTheShortAxisBeforeTheCoreLeavesTheFrame() {
         val random = Random(103)
+        var crossings = 0
         repeat(48) {
             val galaxy = GalaxyFlight(0, random)
+            if (galaxy.crossing == null) return@repeat
+            crossings++
             while (galaxy.depth > 0.205f) galaxy.advance(1f / 30f)
             assertTrue(galaxy.prepare(1080, 2342))
             assertEquals(1f, galaxy.opacity, 0f)
@@ -22,6 +25,61 @@ class GalaxyFlightTest {
             val dy = (galaxy.clipY(1f, 0f) - galaxy.clipY(0f, 0f)) * 2342
             val diameter = kotlin.math.sqrt(dx * dx + dy * dy) / galaxy.depth
             assertTrue(diameter > 1.35f * 1080)
+        }
+        assertTrue(crossings in 12..40)
+    }
+
+    @Test fun sightLineStaysOnTheSameArmThroughThePlaneAndOutTheFarSide() {
+        val g = GalaxyFlight(0, Random(42))
+        val arm = checkNotNull(g.crossing)
+        val seed = g.seed
+        val radius = hypot(arm.u, arm.v)
+        assertTrue(radius in 0.33f..0.65f)
+        assertEquals(0f, arm.density, 0f)
+        var inside = false
+        var exited = false
+        for (frame in 0..3600) {
+            if (g.seed != seed) break
+            if (frame % 2 == 0) g.prepare(1080, 2342) else g.prepare(2342, 1080)
+            assertEquals(0f, g.clipX(arm.u, arm.v), 0.000001f)
+            assertEquals(0f, g.clipY(arm.u, arm.v), 0.000001f)
+            val w = g.clipW(arm.v)
+            if (abs(w) < 0.001f) {
+                inside = true
+                assertEquals(1f, arm.density, 0.001f)
+                assertEquals(0f, arm.diskLight, 0f)
+                val angle = GalaxyFlight.spiralAngle(radius, seed) + g.rotationAt(radius)
+                val phase = kotlin.math.atan2(arm.v, arm.u) - angle
+                assertTrue(abs(kotlin.math.sin(phase)) < 0.08f)
+            }
+            if (w < 0f && arm.light == 0f) exited = true
+            g.advance(1f / 60f)
+        }
+        assertTrue(inside && exited && g.seed != seed)
+    }
+
+    @Test fun shallowEntryStaysInTheArmLongerButEndsAtTheRadialEdge() {
+        fun timeInside(inclination: Float): Float {
+            val arm = ArmCrossing(0.4f, 0f, inclination, kotlin.math.sqrt(1f - inclination * inclination), 0.1044f)
+            var frames = 0
+            for (frame in 0..2400) {
+                val remaining = 0.54f - 0.028f * frame / 60f
+                arm.advanceTo(arm.depthAt(remaining))
+                if (arm.density > 0.5f) frames++
+            }
+            assertEquals(0f, arm.light, 0f)
+            return frames / 60f
+        }
+        val faceOn = timeInside(0.9f)
+        val shallow = timeInside(0.2f)
+        assertTrue(faceOn > 4f && shallow > faceOn * 2 && shallow < 20f)
+    }
+
+    @Test fun secondaryGalaxiesAlwaysPassOutsideTheSightLine() {
+        val rng = Random(102)
+        repeat(60) {
+            val g = GalaxyFlight(1 + it % 5, rng)
+            assertTrue(g.crossing == null)
         }
     }
 
@@ -94,7 +152,8 @@ class GalaxyFlightTest {
     @Test fun projectedDriftSlowsGentlyAndNeverStallsAfterTheCoreExits() {
         for (fps in listOf(30, 60, 90, 120)) {
             for ((width, height) in listOf(1080 to 2342, 2342 to 1080)) {
-                val g = GalaxyFlight(0, Random(42))
+                val g = GalaxyFlight(0, Random(0))
+                assertTrue(g.crossing == null)
                 val seed = g.seed
                 val dt = 1f / fps
                 fun distance() = hypot(g.clipX(0f, 0f) * width, g.clipY(0f, 0f) * height) / (2f * g.depth)
@@ -128,7 +187,7 @@ class GalaxyFlightTest {
                 repeat(30 * 360) {
                     val seed = g.seed
                     val visible = g.prepare(width, height)
-                    assertTrue(g.clipW(-1f) > 0f && g.clipW(1f) > 0f)
+                    if (g.crossing == null) assertTrue(g.clipW(-1f) > 0f && g.clipW(1f) > 0f)
                     if (g.depth < 0.8f && visible) assertEquals(g.brightness, g.opacity, 0f)
                     for (v in -1..1) {
                         val y = g.clipY(0f, v.toFloat())
@@ -148,7 +207,8 @@ class GalaxyFlightTest {
     }
 
     @Test fun spiralArmsContinueThroughTheEdgeAfterCorePasses() {
-        val g = GalaxyFlight(0, Random(42))
+        val g = GalaxyFlight(0, Random(0))
+        assertTrue(g.crossing == null)
         val seed = g.seed
         var armFrames = 0
         var centerFrames = 0

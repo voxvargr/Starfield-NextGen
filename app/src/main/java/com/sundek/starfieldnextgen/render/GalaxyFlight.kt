@@ -3,6 +3,8 @@ package com.sundek.starfieldnextgen.render
 import java.util.Random
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -20,6 +22,7 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
     private var reachX = 0f
     private var reachY = 0f
     private var remaining = 1.0
+    private var routeOffset = 0f
     private var offset = 0f
     private var dirX = 0f
     private var dirY = 0f
@@ -43,24 +46,30 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
         private set
     var brightness = 0f
         private set
+    var crossing: ArmCrossing? = null
+        private set
 
     init {
-        reset()
-        remaining = (0.54f + (index * 0.31f) % 0.45f).toDouble()
+        reset(0.54f + (index * 0.31f) % 0.45f)
         updatePosition()
     }
 
-    private fun reset() {
+    private fun reset(start: Float) {
+        remaining = start.toDouble()
         val angle = if (speed == 0f) (index + random.nextFloat() * 0.65f) * 1.0472f
             else random.nextFloat() * 6.283185f
-        offset = if (close) 0.145f + random.nextFloat() * 0.038f else 0.19f + 0.25f * random.nextFloat()
+        val impact = random.nextFloat()
+        val through = close && impact < CROSSING_FRACTION
+        routeOffset = if (close) 0.145f + impact * 0.038f else 0.19f + 0.25f * impact
         dirX = cos(angle)
         dirY = sin(angle)
-        // Begin the glide near the edge, including for smaller, off-axis galaxies.
-        turn = max(0.18f, offset * max(abs(dirX), abs(dirY)) * 1.08f)
         speed = if (close) 0.025f + random.nextFloat() * 0.006f else 0.011f + random.nextFloat() * 0.007f
         radius = if (close) 0.29f else 0.038f + random.nextFloat() * 0.062f
-        inclination = if (index % 3 == 1) 0.24f else 0.51f + random.nextFloat() * 0.36f
+        inclination = when {
+            through -> 0.20f + random.nextFloat() * 0.70f
+            index % 3 == 1 -> 0.24f
+            else -> 0.51f + random.nextFloat() * 0.36f
+        }
         val roll = random.nextFloat() * 6.283185f
         c = cos(roll)
         s = sin(roll)
@@ -74,6 +83,17 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
             (0.225f + 0.055f * ((seed * 17f) % 1f))
         rotation = 0f
         brightness = if (close) 1f else 0.52f + random.nextFloat() * 0.35f
+        crossing = if (through) {
+            // Choose a physical point in the rotating disk before the encounter
+            // starts. The camera never steers to follow the nucleus or the arm.
+            val r = 0.33f + 0.32f * impact / CROSSING_FRACTION
+            val phase = spiralAngle(r, seed) + (if (dirX < 0f) 3.141593f else 0f)
+            val entry = phase + spinRate * start / (1f + 1.65f * r * r)
+            val u = r * cos(entry)
+            val v = r * sin(entry)
+            tilt = if (v > 0f) -slope else slope
+            ArmCrossing(u, v, inclination, tilt, radius * FOV)
+        } else null
         updateBounds()
     }
 
@@ -82,8 +102,7 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
         while (remaining - step <= end) {
             // A resize can put the last stars outside the new, narrower view.
             val timeLeft = (step - max(0.0, remaining - end)) / speed
-            reset()
-            remaining = 1.0
+            reset(1f)
             step = timeLeft * speed
         }
         remaining -= step
@@ -93,6 +112,14 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
 
     private fun updatePosition() {
         val z = remaining.toFloat()
+        val arm = crossing
+        if (arm != null) {
+            depth = arm.depthAt(z)
+            arm.advanceTo(depth)
+            x = -rx * (arm.u * c - arm.v * inclination * s)
+            y = -ry * (arm.u * s + arm.v * inclination * c)
+            return
+        }
         val past = (turn - z).coerceAtLeast(0f)
         // Match the incoming depth velocity, then finish the zoom early enough
         // that the trailing arms also slow down instead of stretching away.
@@ -116,6 +143,17 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
         val scale = radius * min(width, height)
         rx = scale / width
         ry = scale / height
+        val arm = crossing
+        if (arm != null) {
+            end = arm.end
+            return
+        }
+        // A glancing route must actually miss the inclined disk. Account for
+        // the short axis of the display when projecting the center ray.
+        val u = dirX * c / rx + dirY * s / ry
+        val v = (dirY * c / ry - dirX * s / rx) / inclination
+        offset = max(routeOffset, 1.02f / hypot(u, v))
+        turn = max(0.18f, offset * max(abs(dirX), abs(dirY)) * 1.08f)
         // Project the enclosing sphere onto each clip plane (x ± w and y ± w).
         // Its radius covers every orientation of the disk and its outer stars.
         val rz = radius * FOV
@@ -134,7 +172,9 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
             this.width = width
             this.height = height
             updateBounds()
+            updatePosition()
         }
+        if (crossing != null) return depth > -extent * radius * FOV
         return abs(x) <= depth + reachX && abs(y) <= depth + reachY
     }
 
@@ -148,12 +188,13 @@ internal class GalaxyFlight(private val index: Int, private val random: Random) 
     fun clipY(u: Float, v: Float, h: Float = 0f) = y + ry * (u * s + (v * inclination - h * tilt) * c)
     fun clipW(v: Float, h: Float = 0f) = depth + radius * FOV * (v * tilt + h * inclination)
 
-    private companion object {
-        const val ZOOM_DEPTH = 0.025f
-        const val SLOWDOWN = 0.20f
-        const val MARGIN = 0.008f
-        const val HALO_RADIUS = 1.40f // sqrt(1.35² + 0.34²), rounded up
-        // Half the short-axis view span at unit depth. Even the nearest rim stays in front.
+    companion object {
+        fun spiralAngle(r: Float, seed: Float) = -ln(0.14f + r) * (3.3f + seed * 1.75f) - seed * 6.28f
+        private const val CROSSING_FRACTION = 0.62f
+        private const val ZOOM_DEPTH = 0.025f
+        private const val SLOWDOWN = 0.20f
+        private const val MARGIN = 0.008f
+        private const val HALO_RADIUS = 1.40f // sqrt(1.35² + 0.34²), rounded up
         const val FOV = 0.36f
     }
 }

@@ -301,9 +301,9 @@ internal class GlStarfieldRenderer(
     private val nebulaZ = FloatArray(MAX_NEBULAS)
     private val nebulaSize = FloatArray(MAX_NEBULAS)
     private val nebulaSpeed = FloatArray(MAX_NEBULAS)
-    private val nebulaR = FloatArray(MAX_NEBULAS)
-    private val nebulaG = FloatArray(MAX_NEBULAS)
-    private val nebulaB = FloatArray(MAX_NEBULAS)
+    private val nebulaR = FloatArray(MAX_NEBULAS + 1)
+    private val nebulaG = FloatArray(MAX_NEBULAS + 1)
+    private val nebulaB = FloatArray(MAX_NEBULAS + 1)
     private val nebulaRot = FloatArray(MAX_NEBULAS)
     private val nebulaFlattening = FloatArray(MAX_NEBULAS)
     private val nebulaDriftX = FloatArray(MAX_NEBULAS)
@@ -379,7 +379,7 @@ internal class GlStarfieldRenderer(
     private val forcedEclipseBuffer = newFloatBuffer(2 * 6 * PULSAR_FLOATS)
     private val dustBuffer = newFloatBuffer(MAX_DUST * POINT_FLOATS)
     private val lineBuffer = newFloatBuffer(maxStars * 2 * LINE_FLOATS)
-    private val nebulaBuffer = newFloatBuffer(MAX_NEBULAS * NEBULA_LOBES * 6 * NEBULA_FLOATS)
+    private val nebulaBuffer = newFloatBuffer((MAX_NEBULAS * NEBULA_LOBES + ArmField.CLOUDS) * 6 * NEBULA_FLOATS)
     private val blackHoleCoreBuffer = newFloatBuffer(MAX_BLACK_HOLES * 2 * POINT_FLOATS)
     private val blackHoleDiskBuffer = newFloatBuffer(MAX_BLACK_HOLES * 6 * PULSAR_FLOATS)
     private val backdropBuffer = newFloatBuffer(8).apply {
@@ -840,9 +840,9 @@ internal class GlStarfieldRenderer(
             forcedLocalPreviewObject == PreviewObject.COMET
 
         clock.advance(dt)
-        regions.advance(config.flightSpeed * dt)
         if (brightness > 0f) drawBackdrop(clock.backdropPhase)
         galaxyLayer.draw(dt, config, width, height, nebulaTexture, offscreen)
+        regions.advance(config.flightSpeed * dt, galaxyLayer.armField.strength)
         if (galaxyLayer.pointCount > 0) drawPointBuffer(galaxyLayer.points, galaxyLayer.pointCount)
         if (AstronomyFeatureGate.EXTENDED_OBJECTS_ENABLED) {
             deepSkyRenderer.drawBackground(clock.legacyTime, config, runtimeQualityScale)
@@ -3005,6 +3005,22 @@ internal class GlStarfieldRenderer(
             }
         }
 
+        // Use a separate palette slot so a background cloud recycling cannot
+        // change the color of an arm filament halfway through the crossing.
+        for (cloud in galaxyLayer.armField.clouds) {
+            if (cloud.alpha <= 0.0015f) continue
+            val slot = MAX_NEBULAS
+            selectNebulaColor(slot, cloud.color)
+            putNebulaQuad(
+                nebulaBuffer, cloud.cx, cloud.cy, cloud.w, cloud.h,
+                intensifiedColor(nebulaR[slot], paletteIntensity),
+                intensifiedColor(nebulaG[slot], paletteIntensity),
+                intensifiedColor(nebulaB[slot], paletteIntensity),
+                cloud.alpha, cloud.u, cloud.v, if (clouds == null) 1f else 0f
+            )
+            vertexCount += 6
+            statsVisibleNebulas++
+        }
         if (vertexCount == 0) return
         nebulaBuffer.flip()
         // These clouds emit light. Thin areas should show the stars and galaxies behind them.
@@ -3951,7 +3967,7 @@ internal class GlStarfieldRenderer(
         nebulaUvY[i] = random.nextFloat()
         nebulaDetail[i] = randomRange(0.80f, 1.25f)
         nebulaSpread[i] = randomRange(0.94f, 1.15f)
-        setRandomNebulaColor(i)
+        selectNebulaColor(i, random.nextInt(5))
     }
 
     private fun resetComet(i: Int, randomDepth: Boolean) {
@@ -4145,30 +4161,30 @@ internal class GlStarfieldRenderer(
         nebulaB[i] = b
     }
 
-    private fun setRandomNebulaColor(i: Int) {
+    private fun selectNebulaColor(i: Int, color: Int) {
         when (config.palette) {
-            StarfieldPrefs.PALETTE_AURORA -> when (random.nextInt(5)) {
+            StarfieldPrefs.PALETTE_AURORA -> when (color) {
                 0 -> setNebulaColor(i, 0.22f, 0.94f, 0.84f)
                 1 -> setNebulaColor(i, 0.32f, 0.66f, 1.00f)
                 2 -> setNebulaColor(i, 0.58f, 0.38f, 1.00f)
                 3 -> setNebulaColor(i, 0.68f, 1.00f, 0.62f)
                 else -> setNebulaColor(i, 0.36f, 0.88f, 1.00f)
             }
-            StarfieldPrefs.PALETTE_MAGENTA -> when (random.nextInt(5)) {
+            StarfieldPrefs.PALETTE_MAGENTA -> when (color) {
                 0 -> setNebulaColor(i, 0.96f, 0.32f, 0.84f)
                 1 -> setNebulaColor(i, 0.76f, 0.28f, 1.00f)
                 2 -> setNebulaColor(i, 1.00f, 0.42f, 0.42f)
                 3 -> setNebulaColor(i, 0.92f, 0.62f, 1.00f)
                 else -> setNebulaColor(i, 1.00f, 0.56f, 0.74f)
             }
-            StarfieldPrefs.PALETTE_DEEP_SPACE -> when (random.nextInt(5)) {
+            StarfieldPrefs.PALETTE_DEEP_SPACE -> when (color) {
                 0 -> setNebulaColor(i, 0.28f, 0.42f, 1.00f)
                 1 -> setNebulaColor(i, 0.18f, 0.76f, 0.92f)
                 2 -> setNebulaColor(i, 0.54f, 0.46f, 1.00f)
                 3 -> setNebulaColor(i, 0.44f, 0.70f, 1.00f)
                 else -> setNebulaColor(i, 0.66f, 0.78f, 1.00f)
             }
-            else -> when (random.nextInt(5)) {
+            else -> when (color) {
                 0 -> setNebulaColor(i, 0.40f, 0.48f, 1.00f)
                 1 -> setNebulaColor(i, 0.80f, 0.38f, 1.00f)
                 2 -> setNebulaColor(i, 1.00f, 0.44f, 0.30f)

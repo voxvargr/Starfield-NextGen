@@ -33,13 +33,16 @@ internal class FlightRegions(private val random: Random) {
         heading = random.nextFloat() * 1.5f - 0.75f
     }
 
-    fun advance(delta: Float) {
+    fun advance(delta: Float, crossing: Float = 0f) {
         distance += delta
         while (distance >= end) {
             distance -= end
             nextCrossing()
         }
         stars = densityAt(distance)
+        // A visible arm fills in an otherwise sparse region, up to the user's
+        // normal star budget. Stars already in flight still finish their pass.
+        stars += crossing * (1f - stars)
         // Close systems spawn farther away and take longer to arrive. Look ahead by
         // less than the shortest normal stretch, including across a route boundary.
         systems = densityAt(distance + 1.5)
