@@ -23,7 +23,7 @@ Adjust background brightness separately from stars for legible home-screen icons
 The preview and live wallpaper share the same display-synchronized renderer. The preview reports delivered FPS, the requested limit and runtime quality. These numbers describe the preview surface. Android can deliver a different refresh rate on the home screen.
 
 - Battery Saver can pause motion, cap it to 30 FPS or leave the requested rate in place. An explicit event preview can briefly animate while paused.
-- Adaptive quality can halve the background width and height before thinning the starfield. The half-resolution switch keeps that optimization active. Foreground stars and planets render at the surface resolution.
+- Adaptive quality can halve the background width and height before thinning the starfield. The two resolutions blend over 0.6 seconds. Full detail returns after three seconds of stable recovery. The half-resolution switch keeps that optimization active. Foreground stars and planets render at the surface resolution.
 - On Android 10 and newer, moderate heat limits rendering to 60 FPS and severe heat to 30 FPS. The limit relaxes after 30 seconds of cooling. Hidden surfaces stop scheduling frames and release graphics resources after 15 seconds.
 
 ## Build and test

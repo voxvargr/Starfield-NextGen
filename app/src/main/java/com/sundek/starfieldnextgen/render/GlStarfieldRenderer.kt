@@ -164,7 +164,7 @@ internal class GlStarfieldRenderer(
     private val galaxyLayer = flight.galaxies
     private val regions = flight.regions
     private val background = BackgroundTarget()
-    private var reducedBackground = false
+    private val backgroundQuality = BackgroundQuality()
     private var planetProgramReady = false
     private val deepSkyRenderer = DeepSkyRenderer()
     private val resolvedBodyRenderer = ResolvedBodyRenderer()
@@ -829,14 +829,8 @@ internal class GlStarfieldRenderer(
         deepSkyRenderer.setNaturalForegroundSuppressed(previewVisualIsolationActive)
 
         val brightness = config.backgroundBrightness
-        // Drop background resolution before sacrificing star density. Avoid rapid toggles.
-        reducedBackground = config.economicalClouds ||
-            runtimeQualityScale < (if (reducedBackground) 0.98f else 0.94f)
-        val offscreen = brightness > 0f && reducedBackground && background.begin(width, height)
-        if (!offscreen) GLES20.glViewport(0, 0, width, height)
         val clear = backgroundClearColor()
         GLES20.glClearColor(clear[0] * brightness, clear[1] * brightness, clear[2] * brightness, 1f)
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         GLES20.glEnable(GLES20.GL_BLEND)
         resolvedBodyRenderer.beginFrame()
         val physicallyModeledComets = config.astronomyStyle != AstronomyStyle.CINEMATIC ||
@@ -844,15 +838,18 @@ internal class GlStarfieldRenderer(
 
         clock.advance(dt)
         galaxyLayer.advance(dt, config, regions, effectiveStarCount())
-        if (brightness > 0f) drawBackdrop(clock.backdropPhase)
-        galaxyLayer.draw(config, width, height, nebulaTexture, offscreen, regions)
-        if (galaxyLayer.pointCount > 0) drawPointBuffer(galaxyLayer.points, galaxyLayer.pointCount)
-        if (AstronomyFeatureGate.EXTENDED_OBJECTS_ENABLED) {
-            deepSkyRenderer.drawBackground(clock.legacyTime, config, runtimeQualityScale)
+        val weight = backgroundQuality.advance(runtimeQualityScale, config.economicalClouds, realDt)
+        // Only a transition needs two passes. Both sample the same moving sky,
+        // including the 12- and 7-sample volume paths. Never blend an old frame.
+        val native = brightness == 0f || weight < 1f
+        if (native) drawSky(dt, half = false)
+        if (brightness > 0f && weight > 0f && background.begin(width, height)) {
+            drawSky(dt, half = true, reuseClouds = native)
+            background.composite(width, height, backdropBuffer, weight)
+        } else if (!native) {
+            // A device that cannot allocate the target still needs a complete frame.
+            drawSky(dt, half = false)
         }
-        drawNebulas(dt)
-        galaxyLayer.drawInterior(config, width, height, nebulaTexture)
-        if (offscreen) background.composite(width, height, backdropBuffer)
         // Populate the lens field before any star projection. The luminous disk and
         // opaque shadow are composited later, after every lensed star/body pass.
         prepareBlackHoles(dt)
@@ -1015,6 +1012,20 @@ internal class GlStarfieldRenderer(
             droppedResolvedBodies = resolvedBodyRenderer.stats.droppedPlanets +
                 resolvedBodyRenderer.stats.droppedComets
         )
+    }
+
+    private fun drawSky(dt: Float, half: Boolean, reuseClouds: Boolean = false) {
+        if (!half) GLES20.glViewport(0, 0, width, height)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        if (config.backgroundBrightness > 0f) drawBackdrop(clock.backdropPhase)
+        galaxyLayer.draw(config, width, height, nebulaTexture, half, regions)
+        if (galaxyLayer.pointCount > 0) drawPointBuffer(galaxyLayer.points, galaxyLayer.pointCount)
+        if (AstronomyFeatureGate.EXTENDED_OBJECTS_ENABLED) {
+            deepSkyRenderer.drawBackground(clock.legacyTime, config, runtimeQualityScale)
+        }
+        if (!reuseClouds) prepareNebulas(dt)
+        drawNebulas(half)
+        galaxyLayer.drawInterior(config, width, height, nebulaTexture)
     }
 
     private fun drawBackdrop(phase: Float) {
@@ -1774,11 +1785,6 @@ internal class GlStarfieldRenderer(
         if (configured <= 0) return 0
         val floor = (configured * 0.70f).roundToInt().coerceIn(1, configured)
         return (configured * scaledQualityFraction(0.70f)).roundToInt().coerceIn(floor, configured)
-    }
-
-    private fun effectiveNebulaLobes(): Int {
-        return (1f + (NEBULA_LOBES - 1) * scaledQualityFraction(0.54f)).roundToInt()
-            .coerceIn(3, NEBULA_LOBES)
     }
 
     private fun scaledQualityFraction(floor: Float): Float {
@@ -2903,17 +2909,18 @@ internal class GlStarfieldRenderer(
         preparedBlackHoleCoreCount = 0
     }
 
-    private fun drawNebulas(dt: Float) {
+    private fun prepareNebulas(dt: Float) {
         statsVisibleNebulas = 0
+        nebulaBuffer.clear()
         if (config.backgroundBrightness == 0f || !config.nebulasEnabled || config.nebulaCount <= 0) {
             nebulaQualityFade.fill(0f)
+            nebulaBuffer.flip()
             return
         }
         val count = effectiveNebulaCount()
-        nebulaBuffer.clear()
-        var vertexCount = 0
         val clouds = volume
-        val lobeCount = if (clouds == null) effectiveNebulaLobes() else 1
+        val lobes = if (clouds == null) 1f + (NEBULA_LOBES - 1) * scaledQualityFraction(0.54f) else 1f
+        val lobeCount = kotlin.math.ceil(lobes).toInt()
         val motion = config.nebulaMotion.coerceIn(0f, 1f)
         val realismMotionScale = when (config.astronomyStyle) {
             AstronomyStyle.CINEMATIC -> 1f
@@ -2975,7 +2982,6 @@ internal class GlStarfieldRenderer(
             val vignette = visualVignette(projectedX, projectedY)
 
             putNebulaQuad(nebulaBuffer, projectedX, projectedY, w, h, nebulaRed, nebulaGreen, nebulaBlue, alphaBase * (0.72f + nearFade * 0.10f) * vignette, uBase, vBase, uvScale)
-            vertexCount += 6
             statsVisibleNebulas++
 
             for (lobe in 1 until lobeCount) {
@@ -2991,7 +2997,9 @@ internal class GlStarfieldRenderer(
                 val lr = (nebulaRed * tintWarm + wobble * 0.035f).coerceIn(0f, 1f)
                 val lg = (nebulaGreen * (0.96f + wobble * 0.030f)).coerceIn(0f, 1f)
                 val lb = (nebulaBlue * tintCool - wobble * 0.025f).coerceIn(0f, 1f)
-                val la = alphaBase * ((0.54f - lobe * 0.040f).coerceAtLeast(0.24f)) * visualVignette(lx, ly)
+                // Fade the last compatibility layer instead of rounding it on or off.
+                val la = alphaBase * smooth01(lobes - lobe) *
+                    (0.54f - lobe * 0.040f).coerceAtLeast(0.24f) * visualVignette(lx, ly)
                 val lobeUvScale = uvScale * (1.08f + lobe * 0.10f)
                 putNebulaQuad(
                     nebulaBuffer,
@@ -3007,7 +3015,6 @@ internal class GlStarfieldRenderer(
                     vBase + lobe * 0.091f - wobble * 0.025f,
                     lobeUvScale
                 )
-                vertexCount += 6
             }
         }
 
@@ -3027,17 +3034,21 @@ internal class GlStarfieldRenderer(
                 intensifiedColor(nebulaB[slot], paletteIntensity),
                 cloud.alpha, cloud.u, cloud.v, if (clouds == null) 1f else 0f
             )
-            vertexCount += 6
             statsVisibleNebulas++
         }
-        if (vertexCount == 0) return
         nebulaBuffer.flip()
+    }
+
+    private fun drawNebulas(half: Boolean) {
+        val vertexCount = nebulaBuffer.limit() / NEBULA_FLOATS
+        if (vertexCount == 0) return
+        val clouds = volume
         // These clouds emit light. Thin areas should show the stars and galaxies behind them.
         GLES20.glBlendFunc(if (clouds == null) GLES20.GL_SRC_ALPHA else GLES20.GL_ONE, GLES20.GL_ONE)
         GLES20.glUseProgram(nebulaProgram)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         if (clouds == null) GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, nebulaTexture)
-        else clouds.bind(reducedBackground)
+        else clouds.bind(half)
         GLES20.glUniform1i(nebulaTextureHandle, 0)
         val stride = NEBULA_FLOATS * FLOAT_SIZE_BYTES
         nebulaBuffer.position(8)

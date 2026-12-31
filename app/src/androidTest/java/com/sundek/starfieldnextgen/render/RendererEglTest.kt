@@ -45,6 +45,98 @@ class RendererEglTest {
         for (i in first.indices) assertTrue(difference(first[i], replay[i]) < 1.0)
     }
 
+    @Test fun movingArmCrossfadesBothWaysWithoutAdvancingTwice() {
+        val context = InstrumentationRegistry.getInstrumentation().context
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val prefs = StarfieldPrefs.prefs(context)
+        fun sequence(advanced: Boolean, startHalf: Boolean, toggle: Boolean): List<ByteArray> {
+            prefs.edit().clear().putInt(StarfieldPrefs.KEY_DEEP_SKY_AMOUNT, 72)
+                .putInt(StarfieldPrefs.KEY_FLIGHT_SPEED, 38)
+                .putInt(StarfieldPrefs.KEY_NEBULA_COUNT, 12)
+                .putInt(StarfieldPrefs.KEY_NEBULA_BRIGHTNESS, 100)
+                .putBoolean(StarfieldPrefs.KEY_BRIGHT_EVENTS, false)
+                .putBoolean(StarfieldPrefs.KEY_ECONOMICAL_CLOUDS, startHalf).apply()
+            val flight = GlStarfieldRenderer.Flight(Random(14).nextLong())
+            return withRenderer(context, flight, advanced) { renderer ->
+                renderer.resize(127, 255)
+                renderer.draw(0.05f)
+                val config = StarfieldPrefs.read(context)
+                flight.galaxies.advance(31f, config, flight.regions, config.starCount)
+                val samples = mutableListOf<ByteArray>()
+                for (half in listOf(true, false)) {
+                    if (toggle) {
+                        prefs.edit().putBoolean(StarfieldPrefs.KEY_ECONOMICAL_CLOUDS, half).apply()
+                        renderer.reloadSettings()
+                    }
+                    repeat(13) { frame ->
+                        renderer.draw(0.05f)
+                        if (frame == 5 || frame == 12) {
+                            assertTrue(flight.galaxies.armField.cloudCount >= 2)
+                            samples.add(readFrame(127, 255))
+                        }
+                    }
+                }
+                samples
+            }
+        }
+        for (advanced in listOf(false, true)) {
+            if (advanced && manager.deviceConfigurationInfo.reqGlEsVersion < 0x30001) continue
+            val full = sequence(advanced, startHalf = false, toggle = false)
+            val half = sequence(advanced, startHalf = true, toggle = false)
+            val fade = sequence(advanced, startHalf = false, toggle = true)
+            for (i in listOf(0, 2)) {
+                // Compare corresponding pixels against two independent, moving reference flights.
+                val midpoint = ByteArray(full[i].size) { j ->
+                    (((full[i][j].toInt() and 255) + (half[i][j].toInt() and 255) + 1) / 2).toByte()
+                }
+                val gap = difference(full[i], half[i])
+                val error = difference(fade[i], midpoint)
+                assertTrue("advanced=$advanced sample=$i gap=$gap error=$error", gap > 0.5 && error < gap * 0.3)
+            }
+            assertTrue(difference(fade[1], half[1]) < 0.1)
+            assertTrue(difference(fade[3], full[3]) < 0.1)
+        }
+    }
+
+    @Test fun repeatedAdaptiveChangesDoNotProduceSingleFrameJumps() {
+        val context = InstrumentationRegistry.getInstrumentation().context
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        StarfieldPrefs.prefs(context).edit().clear()
+            .putInt(StarfieldPrefs.KEY_DEEP_SKY_AMOUNT, 72)
+            .putInt(StarfieldPrefs.KEY_FLIGHT_SPEED, 38)
+            .putInt(StarfieldPrefs.KEY_STAR_COUNT, 1200)
+            .putInt(StarfieldPrefs.KEY_NEBULA_COUNT, 7)
+            .putInt(StarfieldPrefs.KEY_NEBULA_BRIGHTNESS, 100)
+            .putBoolean(StarfieldPrefs.KEY_BRIGHT_EVENTS, false).apply()
+        val config = StarfieldPrefs.read(context)
+        for (advanced in listOf(false, true)) {
+            if (advanced && manager.deviceConfigurationInfo.reqGlEsVersion < 0x30001) continue
+            val flight = GlStarfieldRenderer.Flight(Random(14).nextLong())
+            withRenderer(context, flight, advanced) { renderer ->
+                renderer.resize(128, 256)
+                renderer.draw(1f / 60f)
+                flight.galaxies.advance(31f, config, flight.regions, config.starCount)
+                renderer.draw(1f / 60f)
+                var previous = readFrame(128, 256)
+                val changes = DoubleArray(420) { frame ->
+                    renderer.setPerformanceScale(if (frame in 30..89 || frame >= 350) 0.92f else 1f)
+                    renderer.draw(1f / 60f)
+                    val pixels = readFrame(128, 256)
+                    val delta = difference(previous, pixels)
+                    previous = pixels
+                    delta
+                }
+                // Compare each frame to nearby motion, which varies with depth.
+                val worst = (10 until changes.size - 10).maxOf { i ->
+                    val median = changes.copyOfRange(i - 10, i + 11).sortedArray()[10]
+                    changes[i] / maxOf(0.1, median)
+                }
+                android.util.Log.i("SkyTransition", "advanced=$advanced peak/median=$worst")
+                assertTrue("advanced=$advanced peak/median=$worst", worst < 4.0)
+            }
+        }
+    }
+
     @Test fun gpuMovesAResidentStarWithoutAnotherSeed() {
         val context = InstrumentationRegistry.getInstrumentation().context
         val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
@@ -237,6 +329,7 @@ class RendererEglTest {
             val second = capture(renderer, 255, 511)
             prefs.edit().putBoolean(StarfieldPrefs.KEY_ECONOMICAL_CLOUDS, true).apply()
             renderer.reloadSettings()
+            repeat(15) { renderer.draw(1f / 30f) }
             val half = capture(renderer, 255, 511)
             renderer.resize(511, 255)
             val rotated = capture(renderer, 511, 255)
@@ -367,6 +460,10 @@ class RendererEglTest {
 
     private fun capture(renderer: GlStarfieldRenderer, width: Int, height: Int): ByteArray {
         repeat(6) { renderer.draw(1f / 30f) }
+        return readFrame(width, height)
+    }
+
+    private fun readFrame(width: Int, height: Int): ByteArray {
         val pixels = ByteBuffer.allocateDirect(width * height * 4)
         GLES20.glReadPixels(0, 0, width, height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels)
         assertEquals(GLES20.GL_NO_ERROR, GLES20.glGetError())

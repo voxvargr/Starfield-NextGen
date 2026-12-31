@@ -68,10 +68,16 @@ internal class BackgroundTarget {
         height = h
     }
 
-    fun composite(windowWidth: Int, windowHeight: Int, quad: FloatBuffer) {
+    fun composite(windowWidth: Int, windowHeight: Int, quad: FloatBuffer, weight: Float) {
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         GLES20.glViewport(0, 0, windowWidth, windowHeight)
-        GLES20.glDisable(GLES20.GL_BLEND)
+        if (weight < 1f) {
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendColor(0f, 0f, 0f, weight)
+            GLES20.glBlendFunc(GLES20.GL_CONSTANT_ALPHA, GLES20.GL_ONE_MINUS_CONSTANT_ALPHA)
+        } else {
+            GLES20.glDisable(GLES20.GL_BLEND)
+        }
         GLES20.glUseProgram(program)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
@@ -83,6 +89,7 @@ internal class BackgroundTarget {
         GLES20.glDisableVertexAttribArray(position)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
         GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
     }
 
     fun release() {
